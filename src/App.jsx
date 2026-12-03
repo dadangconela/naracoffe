@@ -1,0 +1,687 @@
+import { useEffect, useState } from 'react';
+import {
+  calculateLateMinutes,
+  DEFAULT_SHOP_CONFIG,
+  DEFAULT_USERS,
+  getTodayKey,
+  loadAppState,
+  saveAppState,
+} from './utils/storage';
+import { isSupabaseConfigured } from './lib/supabase';
+import {
+  dbDeleteEmployee,
+  dbInsertLeave,
+  dbSaveShopConfig,
+  dbUpdateLeaveStatus,
+  dbUpsertAdjustment,
+  dbUpsertAttendance,
+  dbUpsertEmployee,
+  dbUpsertPayslip,
+  fetchAllFromSupabase,
+  uploadCompressedPhoto,
+} from './services/db';
+import {
+  IconClock,
+  IconHistory,
+  IconLeave,
+  IconSettings,
+  IconSwitch,
+  IconTeam,
+  IconWallet,
+} from './components/Icons';
+import AttendanceSheet from './components/AttendanceSheet';
+import AccountSwitcherSheet from './components/AccountSwitcherSheet';
+import LoginScreen from './components/LoginScreen';
+import {
+  EmployeeHistory,
+  EmployeeHome,
+  EmployeeLeave,
+  EmployeePayslips,
+} from './components/EmployeeViews';
+import { OwnerSettings, OwnerToday } from './components/OwnerViews';
+import OwnerStaffView from './components/OwnerStaffView';
+import OwnerPayrollView from './components/OwnerPayrollView';
+
+const AUTH_SESSION_KEY = 'nara_coffe_logged_in_user_id';
+
+export default function App() {
+  const [state, setState] = useState(() => loadAppState());
+  const [activeTab, setActiveTab] = useState('home');
+  const [attendanceMode, setAttendanceMode] = useState(null);
+  const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
+  const [toast, setToast] = useState('');
+
+  // Mode Supabase: loading + login PIN tersimpan di perangkat
+  const [dbLoading, setDbLoading] = useState(isSupabaseConfigured);
+  const [dbError, setDbError] = useState('');
+  const [loggedInUserId, setLoggedInUserId] = useState(() => {
+    if (!isSupabaseConfigured) return null;
+    try {
+      return localStorage.getItem(AUTH_SESSION_KEY);
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    saveAppState(state);
+  }, [state]);
+
+  const syncFromSupabase = async () => {
+    if (!isSupabaseConfigured) return;
+    setDbLoading(true);
+    setDbError('');
+    try {
+      const remote = await fetchAllFromSupabase();
+      if (remote) {
+        setState((prev) => ({
+          ...prev,
+          ...remote,
+          activeUserId:
+            loggedInUserId && remote.users.some((u) => u.id === loggedInUserId)
+              ? loggedInUserId
+              : prev.activeUserId,
+        }));
+      }
+    } catch (err) {
+      setDbError(err.message || 'Gagal menyambung ke database Supabase.');
+    } finally {
+      setDbLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isSupabaseConfigured) {
+      syncFromSupabase();
+    }
+  }, []);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3200);
+  };
+
+  const handleLoginSuccess = (userId) => {
+    setLoggedInUserId(userId);
+    try {
+      localStorage.setItem(AUTH_SESSION_KEY, userId);
+    } catch {
+      // Abaikan
+    }
+    setState((prev) => ({ ...prev, activeUserId: userId }));
+    setActiveTab('home');
+    showToast('Berhasil masuk.');
+  };
+
+  const handleLogout = () => {
+    setLoggedInUserId(null);
+    try {
+      localStorage.removeItem(AUTH_SESSION_KEY);
+    } catch {
+      // Abaikan
+    }
+    setActiveTab('home');
+  };
+
+  // Loading & Error state saat menyambung ke Supabase (R-27)
+  if (isSupabaseConfigured && dbLoading) {
+    return (
+      <div className="app-shell mx-auto w-full max-w-md flex flex-col items-center justify-center p-6 text-center space-y-3">
+        <img
+          src="/logo.png"
+          alt="Logo Nara Coffe"
+          width="64"
+          height="64"
+          className="h-16 w-16 rounded-full border border-[var(--border-subtle)] bg-white p-1"
+        />
+        <p className="font-display text-lg font-bold text-[var(--ink-primary)]">
+          Menghubungkan ke Nara Coffe...
+        </p>
+        <p className="text-xs text-[var(--ink-secondary)]">
+          Memuat data absensi dan tim dari server.
+        </p>
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && dbError) {
+    return (
+      <div className="app-shell mx-auto w-full max-w-md flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <div
+          role="alert"
+          className="w-full rounded-2xl border border-[var(--danger)]/30 bg-[var(--danger-bg)] p-5 space-y-2 text-[var(--danger)]"
+        >
+          <p className="text-sm font-bold">Gagal memuat database Supabase</p>
+          <p className="text-xs leading-relaxed">{dbError}</p>
+        </div>
+        <button
+          type="button"
+          onClick={syncFromSupabase}
+          className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-5 py-2.5 text-sm font-bold text-white"
+        >
+          Coba Sambung Ulang
+        </button>
+      </div>
+    );
+  }
+
+  // Jika Supabase aktif dan belum login di HP ini, tampilkan layar Login PIN
+  if (
+    isSupabaseConfigured &&
+    (!loggedInUserId || !state.users.some((u) => u.id === loggedInUserId))
+  ) {
+    return (
+      <LoginScreen
+        users={state.users}
+        shopName={state.shopConfig.shopName}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
+  }
+
+  const effectiveUserId = isSupabaseConfigured ? loggedInUserId : state.activeUserId;
+  const activeUser =
+    state.users.find((u) => u.id === effectiveUserId) || state.users[0];
+  const isOwner = activeUser.role === 'owner';
+
+  const todayKey = getTodayKey();
+  const todayRecord = state.records.find(
+    (r) => r.userId === activeUser.id && r.dateKey === todayKey
+  );
+
+  const handleSelectAccount = (userId) => {
+    setState((prev) => ({ ...prev, activeUserId: userId }));
+    setActiveTab('home');
+  };
+
+  const handleQuickSetShopLocation = async (lat, lng) => {
+    const nextConfig = { ...state.shopConfig, lat, lng };
+    setState((prev) => ({ ...prev, shopConfig: nextConfig }));
+    try {
+      await dbSaveShopConfig(nextConfig);
+      showToast('Titik GPS Nara Coffe berhasil diatur.');
+    } catch (err) {
+      showToast(`Gagal simpan GPS ke server: ${err.message}`);
+    }
+  };
+
+  const handleConfirmAttendance = async ({
+    mode,
+    photoDataUrl,
+    distanceMeters,
+    timestamp,
+  }) => {
+    const key = getTodayKey(new Date(timestamp));
+    const photoPath = `selfies/${activeUser.id}/${key}-${mode}.jpg`;
+    const storedPhotoUrl = await uploadCompressedPhoto(photoDataUrl, photoPath);
+
+    let savedRecord = null;
+    setState((prev) => {
+      const existingIdx = prev.records.findIndex(
+        (r) => r.userId === activeUser.id && r.dateKey === key
+      );
+
+      if (mode === 'in' && existingIdx === -1) {
+        const lateMinutes = calculateLateMinutes(
+          timestamp,
+          activeUser.shiftStart,
+          prev.shopConfig.lateToleranceMinutes
+        );
+        savedRecord = {
+          id: `${activeUser.id}-${key}`,
+          userId: activeUser.id,
+          dateKey: key,
+          clockInAt: timestamp,
+          clockInPhoto: storedPhotoUrl,
+          clockInDistance: distanceMeters,
+          clockOutAt: null,
+          clockOutPhoto: null,
+          clockOutDistance: undefined,
+          lateMinutes,
+        };
+        return { ...prev, records: [savedRecord, ...prev.records] };
+      }
+
+      if (mode === 'out' && existingIdx !== -1) {
+        const updated = [...prev.records];
+        savedRecord = {
+          ...updated[existingIdx],
+          clockOutAt: timestamp,
+          clockOutPhoto: storedPhotoUrl,
+          clockOutDistance: distanceMeters,
+        };
+        updated[existingIdx] = savedRecord;
+        return { ...prev, records: updated };
+      }
+
+      return prev;
+    });
+
+    setAttendanceMode(null);
+    if (savedRecord) {
+      try {
+        await dbUpsertAttendance(savedRecord);
+        showToast(
+          mode === 'in'
+            ? 'Absen masuk berhasil disimpan.'
+            : 'Absen pulang berhasil disimpan.'
+        );
+      } catch (err) {
+        showToast(`Tersimpan lokal, gagal sinkron server: ${err.message}`);
+      }
+    }
+  };
+
+  const handleSubmitLeave = async ({ userId, type, dateKey, reason }) => {
+    const newReq = {
+      id: `leave-${Date.now()}`,
+      userId,
+      type,
+      dateKey,
+      reason,
+      status: 'Menunggu',
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      leaveRequests: [newReq, ...prev.leaveRequests],
+    }));
+    try {
+      await dbInsertLeave(newReq);
+    } catch (err) {
+      showToast(`Gagal sinkron izin ke server: ${err.message}`);
+    }
+  };
+
+  const handleUpdateLeaveStatus = async (id, status) => {
+    setState((prev) => ({
+      ...prev,
+      leaveRequests: prev.leaveRequests.map((l) =>
+        l.id === id ? { ...l, status } : l
+      ),
+    }));
+    try {
+      await dbUpdateLeaveStatus(id, status);
+      showToast(`Pengajuan izin ditandai: ${status}.`);
+    } catch (err) {
+      showToast(`Gagal memperbarui status izin: ${err.message}`);
+    }
+  };
+
+  const handleAddEmployee = async (payload) => {
+    const empId = `emp-${Date.now()}`;
+    const storedAvatar = payload.photoUrl
+      ? await uploadCompressedPhoto(payload.photoUrl, `avatars/${empId}.jpg`)
+      : '';
+    const newEmp = {
+      id: empId,
+      role: 'employee',
+      isActive: true,
+      ...payload,
+      photoUrl: storedAvatar,
+    };
+    setState((prev) => {
+      const owners = prev.users.filter((u) => u.role === 'owner');
+      const emps = prev.users.filter((u) => u.role === 'employee');
+      return { ...prev, users: [...emps, newEmp, ...owners] };
+    });
+    try {
+      await dbUpsertEmployee(newEmp);
+      showToast(`${payload.name} ditambahkan ke daftar karyawan.`);
+    } catch (err) {
+      showToast(`Gagal simpan karyawan ke server: ${err.message}`);
+    }
+  };
+
+  const handleUpdateEmployee = async (empId, payload) => {
+    const storedAvatar = payload.photoUrl?.startsWith('data:image')
+      ? await uploadCompressedPhoto(payload.photoUrl, `avatars/${empId}.jpg`)
+      : payload.photoUrl || '';
+    const existing = state.users.find((u) => u.id === empId);
+    const merged = { ...existing, ...payload, photoUrl: storedAvatar };
+
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === empId ? merged : u)),
+    }));
+    try {
+      await dbUpsertEmployee(merged);
+      showToast(`Data ${payload.name} diperbarui.`);
+    } catch (err) {
+      showToast(`Gagal memperbarui karyawan di server: ${err.message}`);
+    }
+  };
+
+  const handleToggleEmployeeActive = async (empId) => {
+    const existing = state.users.find((u) => u.id === empId);
+    if (!existing) return;
+    const nextActive = existing.isActive === false;
+    const updated = { ...existing, isActive: nextActive };
+
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === empId ? updated : u)),
+    }));
+    try {
+      await dbUpsertEmployee(updated);
+      showToast(
+        nextActive
+          ? `${existing.name} diaktifkan kembali.`
+          : `${existing.name} dinonaktifkan. Riwayat tetap tersimpan.`
+      );
+    } catch (err) {
+      showToast(`Gagal memperbarui status di server: ${err.message}`);
+    }
+  };
+
+  const handleDeleteEmployee = async (empId) => {
+    const target = state.users.find((u) => u.id === empId);
+    setState((prev) => {
+      const nextUsers = prev.users.filter((u) => u.id !== empId);
+      const nextActiveId =
+        prev.activeUserId === empId ? nextUsers[0]?.id || 'owner-1' : prev.activeUserId;
+      return { ...prev, users: nextUsers, activeUserId: nextActiveId };
+    });
+    try {
+      await dbDeleteEmployee(empId);
+      showToast(`${target?.name || 'Karyawan'} telah dihapus.`);
+    } catch (err) {
+      showToast(`Gagal menghapus karyawan di server: ${err.message}`);
+    }
+  };
+
+  const handleSaveAdjustment = async (adjKey, adjData) => {
+    const [userId, ...monthParts] = adjKey.split('-');
+    const monthKey = monthParts.slice(-2).join('-');
+    const realUserId = adjKey.slice(0, adjKey.length - monthKey.length - 1);
+
+    setState((prev) => ({
+      ...prev,
+      payrollAdjustments: {
+        ...prev.payrollAdjustments,
+        [adjKey]: adjData,
+      },
+    }));
+    try {
+      await dbUpsertAdjustment(adjKey, realUserId || userId, monthKey, adjData);
+      showToast('Penyesuaian bonus/kasbon tersimpan.');
+    } catch (err) {
+      showToast(`Gagal simpan penyesuaian ke server: ${err.message}`);
+    }
+  };
+
+  const handlePublishPayslip = async (calc) => {
+    const slipId = `${calc.userId}-${calc.monthKey}`;
+    const publishedSlip = {
+      ...calc,
+      id: slipId,
+      publishedAt: new Date().toISOString(),
+    };
+    setState((prev) => {
+      const others = prev.payslips.filter((p) => p.id !== slipId);
+      return { ...prev, payslips: [publishedSlip, ...others] };
+    });
+    try {
+      await dbUpsertPayslip(publishedSlip);
+      showToast(`Slip gaji ${calc.employeeName} berhasil diterbitkan.`);
+    } catch (err) {
+      showToast(`Gagal menerbitkan slip ke server: ${err.message}`);
+    }
+  };
+
+  const handleSaveShopConfig = async (nextConfig) => {
+    setState((prev) => ({ ...prev, shopConfig: nextConfig }));
+    try {
+      await dbSaveShopConfig(nextConfig);
+    } catch (err) {
+      showToast(`Gagal simpan pengaturan ke server: ${err.message}`);
+    }
+  };
+
+  const handleResetAllData = () => {
+    setState({
+      users: DEFAULT_USERS,
+      shopConfig: DEFAULT_SHOP_CONFIG,
+      records: [],
+      leaveRequests: [],
+      payrollAdjustments: {},
+      payslips: [],
+      activeUserId: activeUser.role === 'owner' ? 'owner-1' : 'emp-1',
+    });
+    showToast('Data uji coba lokal telah dikembalikan ke awal.');
+  };
+
+  const navItems = isOwner
+    ? [
+        { id: 'home', label: 'Hari Ini', Icon: IconClock },
+        { id: 'staff', label: 'Karyawan', Icon: IconTeam },
+        { id: 'payroll', label: 'Gaji', Icon: IconWallet },
+        { id: 'settings', label: 'Atur', Icon: IconSettings },
+      ]
+    : [
+        { id: 'home', label: 'Absen', Icon: IconClock },
+        { id: 'history', label: 'Riwayat', Icon: IconHistory },
+        { id: 'payslip', label: 'Gaji', Icon: IconWallet },
+        { id: 'leave', label: 'Izin', Icon: IconLeave },
+      ];
+
+  const isBrandedHome = activeTab === 'home';
+
+  return (
+    <div className="app-shell mx-auto w-full max-w-md sm:my-4 sm:min-h-[calc(100dvh-2rem)] sm:rounded-[28px] sm:border sm:border-[var(--border-subtle)] sm:shadow-xl flex flex-col relative overflow-x-clip">
+      {/* Top App Bar */}
+      <header
+        className={`sticky top-0 z-30 safe-top px-4 pb-3 flex items-center justify-between gap-3 transition-colors ${
+          isBrandedHome
+            ? isOwner
+              ? 'bg-[#6E4223] text-white'
+              : 'bg-[#0E6B21] text-white'
+            : 'bg-[var(--bg-cream)]/95 backdrop-blur-sm border-b border-[var(--border-subtle)] text-[var(--ink-primary)]'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/logo.png"
+            alt="Logo Nara Coffe"
+            width="40"
+            height="40"
+            fetchPriority="high"
+            className="h-10 w-10 shrink-0 rounded-full border-2 border-white/80 bg-white object-contain p-0.5 shadow-sm"
+          />
+          <div className="min-w-0">
+            <p className="font-display text-base font-bold leading-tight truncate">
+              {state.shopConfig.shopName}
+            </p>
+            <p
+              className={`text-[11px] font-medium truncate ${
+                isBrandedHome
+                  ? isOwner
+                    ? 'text-[#F5ECE4]'
+                    : 'text-[#D7F5DF]'
+                  : 'text-[var(--ink-secondary)]'
+              }`}
+            >
+              {isOwner ? 'Panel Owner' : 'Absensi Karyawan'}
+            </p>
+          </div>
+        </div>
+
+        {isSupabaseConfigured ? (
+          <button
+            type="button"
+            onClick={handleLogout}
+            className={`press-feedback min-h-11 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold shrink-0 ${
+              isBrandedHome
+                ? 'bg-white text-[var(--ink-primary)] hover:bg-[var(--bg-cream)]'
+                : 'border border-[var(--border-control)] bg-[var(--surface-white)] text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]'
+            }`}
+          >
+            <span className="max-w-[84px] truncate">{activeUser.name}</span>
+            <span className="text-[var(--danger)]">| Keluar</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowAccountSwitcher(true)}
+            className={`press-feedback min-h-11 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold shrink-0 ${
+              isBrandedHome
+                ? 'bg-white text-[var(--ink-primary)] hover:bg-[var(--bg-cream)]'
+                : 'border border-[var(--border-control)] bg-[var(--surface-white)] text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]'
+            }`}
+          >
+            <IconSwitch className="w-3.5 h-3.5 text-[var(--brand-green)]" />
+            <span className="max-w-[96px] truncate">{activeUser.name}</span>
+          </button>
+        )}
+      </header>
+
+      {/* Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-18 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[416px] rounded-xl bg-[var(--ink-primary)] px-4 py-3 text-xs font-semibold text-white shadow-lg"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <main className={`flex-1 pb-28 ${isBrandedHome ? '' : 'px-4 pt-4'}`}>
+        {!isOwner && activeTab === 'home' && (
+          <EmployeeHome
+            user={activeUser}
+            shopConfig={state.shopConfig}
+            todayRecord={todayRecord}
+            records={state.records}
+            onOpenAttendance={(mode) => setAttendanceMode(mode)}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        )}
+        {!isOwner && activeTab === 'history' && (
+          <EmployeeHistory
+            user={activeUser}
+            records={state.records}
+            onGoToClockIn={() => setActiveTab('home')}
+          />
+        )}
+        {!isOwner && activeTab === 'payslip' && (
+          <EmployeePayslips
+            user={activeUser}
+            payslips={state.payslips}
+            shopName={state.shopConfig.shopName}
+          />
+        )}
+        {!isOwner && activeTab === 'leave' && (
+          <EmployeeLeave
+            user={activeUser}
+            leaveRequests={state.leaveRequests}
+            onSubmitLeave={handleSubmitLeave}
+          />
+        )}
+
+        {isOwner && activeTab === 'home' && (
+          <OwnerToday
+            users={state.users}
+            records={state.records}
+            leaveRequests={state.leaveRequests}
+            shopConfig={state.shopConfig}
+            onUpdateLeaveStatus={handleUpdateLeaveStatus}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        )}
+        {isOwner && activeTab === 'staff' && (
+          <OwnerStaffView
+            users={state.users}
+            shopConfig={state.shopConfig}
+            onAddEmployee={handleAddEmployee}
+            onUpdateEmployee={handleUpdateEmployee}
+            onToggleEmployeeActive={handleToggleEmployeeActive}
+            onDeleteEmployee={handleDeleteEmployee}
+          />
+        )}
+        {isOwner && activeTab === 'payroll' && (
+          <OwnerPayrollView
+            users={state.users}
+            records={state.records}
+            shopConfig={state.shopConfig}
+            payrollAdjustments={state.payrollAdjustments}
+            payslips={state.payslips}
+            onSaveAdjustment={handleSaveAdjustment}
+            onPublishPayslip={handlePublishPayslip}
+          />
+        )}
+        {isOwner && activeTab === 'settings' && (
+          <OwnerSettings
+            shopConfig={state.shopConfig}
+            onSaveShopConfig={handleSaveShopConfig}
+            onResetAllData={handleResetAllData}
+          />
+        )}
+      </main>
+
+      {/* Fixed Bottom Navigation Bar (4 Tab Native) */}
+      <nav
+        aria-label="Navigasi utama"
+        className="fixed sm:sticky bottom-0 left-0 right-0 z-30 mx-auto w-full max-w-md border-t border-[var(--border-subtle)] bg-[var(--surface-white)] shadow-[0_-4px_16px_rgba(35,26,20,0.07)] safe-bottom"
+      >
+        <div className="grid grid-cols-4 px-2 pt-1.5 pb-1 gap-1">
+          {navItems.map(({ id, label, Icon }) => {
+            const isActive = activeTab === id;
+            const activeAccent = isOwner
+              ? 'text-[var(--accent-coffee)] bg-[var(--accent-coffee-soft)]'
+              : 'text-[var(--brand-green)] bg-[var(--brand-green-soft)]';
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`press-feedback relative flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] ${
+                  isActive
+                    ? `font-bold ${activeAccent}`
+                    : 'font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-0.5 w-6 rounded-full mb-0.5 ${
+                    isActive
+                      ? isOwner
+                        ? 'bg-[var(--accent-coffee)]'
+                        : 'bg-[var(--brand-green)]'
+                      : 'bg-transparent'
+                  }`}
+                />
+                <Icon className="w-5 h-5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Modal Selfie & Cek GPS */}
+      {attendanceMode && (
+        <AttendanceSheet
+          mode={attendanceMode}
+          user={activeUser}
+          shopConfig={state.shopConfig}
+          onClose={() => setAttendanceMode(null)}
+          onConfirm={handleConfirmAttendance}
+          onQuickSetShopLocation={handleQuickSetShopLocation}
+        />
+      )}
+
+      {/* Modal Ganti Akun (hanya saat mode lokal tanpa Supabase) */}
+      {!isSupabaseConfigured && showAccountSwitcher && (
+        <AccountSwitcherSheet
+          users={state.users}
+          activeUserId={state.activeUserId}
+          onSelect={handleSelectAccount}
+          onClose={() => setShowAccountSwitcher(false)}
+        />
+      )}
+    </div>
+  );
+}
