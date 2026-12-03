@@ -14,6 +14,10 @@ create table if not exists public.shop_config (
   default_base_salary integer not null default 2000000,
   default_transport_per_day integer not null default 10000,
   default_overtime_per_hour integer not null default 8000,
+  enable_browser_notif boolean not null default false,
+  telegram_bot_token text default '',
+  telegram_chat_id text default '',
+  notify_webhook_url text default '',
   updated_at timestamptz not null default now()
 );
 
@@ -45,12 +49,14 @@ create table if not exists public.attendance_records (
   id text primary key,
   user_id text not null references public.employees(id) on delete cascade,
   date_key text not null,
-  clock_in_at timestamptz not null,
+  clock_in_at timestamptz not null default now(),
   clock_in_photo text,
   clock_in_distance integer,
   clock_out_at timestamptz,
   clock_out_photo text,
   clock_out_distance integer,
+  gps_accuracy integer,
+  gps_flag text default '',
   late_minutes integer not null default 0,
   created_at timestamptz not null default now()
 );
@@ -167,3 +173,95 @@ drop policy if exists "nara_photos_update" on storage.objects;
 create policy "nara_photos_update"
   on storage.objects for update
   using (bucket_id = 'attendance-photos');
+
+
+-- 10. Fungsi Server-Side Timestamp (Anti Manipulasi Jam HP)
+-- Menggunakan waktu server PostgreSQL (zona waktu Asia/Jakarta) untuk jam masuk, pulang, dan telat
+create or replace function public.record_attendance_server(
+  p_user_id text,
+  p_mode text,
+  p_photo_url text,
+  p_distance integer,
+  p_gps_accuracy integer default null,
+  p_gps_flag text default ''
+)
+returns public.attendance_records
+language plpgsql
+security definer
+as $$
+declare
+  v_now timestamptz := now();
+  v_wib timestamp := v_now at time zone 'Asia/Jakarta';
+  v_date_key text := to_char(v_wib, 'YYYY-MM-DD');
+  v_id text := p_user_id || '-' || v_date_key;
+  v_shift_start text;
+  v_tolerance integer := 10;
+  v_scheduled timestamp;
+  v_diff_min integer := 0;
+  v_late integer := 0;
+  v_result public.attendance_records;
+begin
+  select shift_start into v_shift_start from public.employees where id = p_user_id;
+  select coalesce(late_tolerance_minutes, 10) into v_tolerance from public.shop_config where id = 1;
+
+  if p_mode = 'in' then
+    if v_shift_start is not null then
+      v_scheduled := to_timestamp(v_date_key || ' ' || v_shift_start, 'YYYY-MM-DD HH24:MI');
+      v_diff_min := floor(extract(epoch from (v_wib - v_scheduled)) / 60);
+      if v_diff_min > v_tolerance then
+        v_late := v_diff_min;
+      end if;
+    end if;
+
+    insert into public.attendance_records (
+      id, user_id, date_key, clock_in_at, clock_in_photo, clock_in_distance,
+      gps_accuracy, gps_flag, late_minutes
+    )
+    values (
+      v_id, p_user_id, v_date_key, v_now, p_photo_url, p_distance,
+      p_gps_accuracy, coalesce(p_gps_flag, ''), v_late
+    )
+    on conflict (id) do update set
+      clock_in_photo = coalesce(excluded.clock_in_photo, public.attendance_records.clock_in_photo),
+      clock_in_distance = coalesce(excluded.clock_in_distance, public.attendance_records.clock_in_distance),
+      gps_accuracy = coalesce(excluded.gps_accuracy, public.attendance_records.gps_accuracy),
+      gps_flag = coalesce(nullif(excluded.gps_flag, ''), public.attendance_records.gps_flag)
+    returning * into v_result;
+  else
+    update public.attendance_records
+    set
+      clock_out_at = v_now,
+      clock_out_photo = p_photo_url,
+      clock_out_distance = p_distance,
+      gps_accuracy = coalesce(p_gps_accuracy, gps_accuracy),
+      gps_flag = case
+        when coalesce(p_gps_flag, '') <> '' then p_gps_flag
+        else gps_flag
+      end
+    where id = v_id
+    returning * into v_result;
+  end if;
+
+  return v_result;
+end;
+$$;
+
+grant execute on function public.record_attendance_server(text, text, text, integer, integer, text)
+  to anon, authenticated;
+
+-- 11. Aktifkan Supabase Realtime agar Dashboard Owner update otomatis
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'attendance_records'
+  ) then
+    alter publication supabase_realtime add table public.attendance_records;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'leave_requests'
+  ) then
+    alter publication supabase_realtime add table public.leave_requests;
+  end if;
+end $$;

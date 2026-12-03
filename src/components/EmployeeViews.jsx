@@ -8,7 +8,12 @@ import {
   getTodayKey,
 } from '../utils/storage';
 import { formatDistance } from '../utils/geo';
-import { formatMonthID, formatRupiah } from '../utils/payroll';
+import {
+  calculateOvertimeFullHours,
+  formatMonthID,
+  formatRupiah,
+  getMonthKey,
+} from '../utils/payroll';
 import {
   IconAlert,
   IconCamera,
@@ -596,6 +601,21 @@ export function EmployeeHistory({ user, records, onGoToClockIn }) {
     .filter((r) => r.userId === user.id)
     .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
 
+  const currentMonthKey = getMonthKey();
+  const thisMonthRecords = myRecords.filter((r) =>
+    r.dateKey.startsWith(currentMonthKey)
+  );
+  const monthDays = thisMonthRecords.length;
+  const monthOnTimeDays = thisMonthRecords.filter(
+    (r) => !(r.lateMinutes > 0)
+  ).length;
+  const monthOnTimeRate =
+    monthDays > 0 ? Math.round((monthOnTimeDays / monthDays) * 100) : null;
+  const monthOvertimeHours = thisMonthRecords.reduce(
+    (sum, r) => sum + calculateOvertimeFullHours(r, user),
+    0
+  );
+
   useEffect(() => {
     if (!selectedRecord) return;
     const onKey = (e) => {
@@ -615,6 +635,40 @@ export function EmployeeHistory({ user, records, onGoToClockIn }) {
           {myRecords.length} catatan
         </span>
       </div>
+
+      {/* Ringkasan Pribadi Bulan Ini */}
+      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+            Ringkasan {formatMonthID(currentMonthKey)}
+          </h2>
+          {monthOnTimeRate !== null && (
+            <span className="text-xs font-bold text-[var(--brand-green)] tabular-nums">
+              {monthOnTimeDays}/{monthDays} tepat waktu
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+          <div className="rounded-xl bg-[var(--bg-cream)] p-2.5">
+            <p className="text-[11px] text-[var(--ink-secondary)]">Total Hadir</p>
+            <p className="text-base font-bold text-[var(--ink-primary)] mt-0.5">
+              {monthDays} hari
+            </p>
+          </div>
+          <div className="rounded-xl bg-[var(--brand-green-soft)] p-2.5">
+            <p className="text-[11px] text-[var(--brand-green)]">Tepat Waktu</p>
+            <p className="text-base font-bold text-[var(--brand-green)] mt-0.5">
+              {monthOnTimeRate !== null ? `${monthOnTimeRate}%` : '-'}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[var(--accent-coffee-soft)] p-2.5">
+            <p className="text-[11px] text-[var(--accent-coffee)]">Lembur</p>
+            <p className="text-base font-bold text-[var(--accent-coffee)] mt-0.5">
+              {monthOvertimeHours} jam
+            </p>
+          </div>
+        </div>
+      </section>
 
       {myRecords.length === 0 ? (
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-6 text-center space-y-3">

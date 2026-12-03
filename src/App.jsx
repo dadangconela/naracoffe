@@ -3,14 +3,23 @@ import {
   calculateLateMinutes,
   DEFAULT_SHOP_CONFIG,
   DEFAULT_USERS,
+  formatTimeID,
   getTodayKey,
   loadAppState,
   saveAppState,
 } from './utils/storage';
+import { formatDistance } from './utils/geo';
+import {
+  dispatchOwnerNotification,
+  evaluateGpsQuality,
+  showLocalBrowserNotification,
+} from './utils/notify';
 import { isSupabaseConfigured } from './lib/supabase';
 import {
+  dbDeleteAttendance,
   dbDeleteEmployee,
   dbInsertLeave,
+  dbRecordAttendanceServer,
   dbSaveShopConfig,
   dbUpdateLeaveStatus,
   dbUpsertAdjustment,
@@ -18,6 +27,7 @@ import {
   dbUpsertEmployee,
   dbUpsertPayslip,
   fetchAllFromSupabase,
+  subscribeOwnerRealtime,
   uploadCompressedPhoto,
 } from './services/db';
 import {
@@ -95,6 +105,52 @@ export default function App() {
       syncFromSupabase();
     }
   }, []);
+
+  // Realtime sync + Notifikasi Browser langsung saat Owner sedang membuka aplikasi
+  useEffect(() => {
+    if (!isSupabaseConfigured || !loggedInUserId) return;
+    const current = state.users.find((u) => u.id === loggedInUserId);
+    if (!current || current.role !== 'owner') return;
+
+    const unsubscribe = subscribeOwnerRealtime({
+      onAttendanceEvent: (rec) => {
+        setState((prev) => {
+          const others = prev.records.filter((r) => r.id !== rec.id);
+          return { ...prev, records: [rec, ...others] };
+        });
+        const emp = state.users.find((u) => u.id === rec.userId);
+        const empName = emp?.name || 'Karyawan';
+        const actionText = rec.clockOutAt
+          ? `Absen Pulang pukul ${formatTimeID(rec.clockOutAt)}`
+          : `Absen Masuk pukul ${formatTimeID(rec.clockInAt)}`;
+        showToast(`${empName}: ${actionText}`);
+        if (state.shopConfig.enableBrowserNotif) {
+          showLocalBrowserNotification(
+            `${state.shopConfig.shopName} | Absensi Baru`,
+            `${empName} baru saja ${actionText}`
+          );
+        }
+      },
+      onLeaveEvent: (req) => {
+        setState((prev) => {
+          const exists = prev.leaveRequests.some((l) => l.id === req.id);
+          if (exists) return prev;
+          return { ...prev, leaveRequests: [req, ...prev.leaveRequests] };
+        });
+        const emp = state.users.find((u) => u.id === req.userId);
+        const empName = emp?.name || 'Karyawan';
+        showToast(`Pengajuan ${req.type} baru dari ${empName}`);
+        if (state.shopConfig.enableBrowserNotif) {
+          showLocalBrowserNotification(
+            `${state.shopConfig.shopName} | Pengajuan ${req.type}`,
+            `${empName}: ${req.reason}`
+          );
+        }
+      },
+    });
+
+    return unsubscribe;
+  }, [loggedInUserId, state.shopConfig.enableBrowserNotif]);
 
   const showToast = (msg) => {
     setToast(msg);
@@ -209,14 +265,34 @@ export default function App() {
     mode,
     photoDataUrl,
     distanceMeters,
+    coords,
     timestamp,
   }) => {
     const key = getTodayKey(new Date(timestamp));
     const photoPath = `selfies/${activeUser.id}/${key}-${mode}.jpg`;
     const storedPhotoUrl = await uploadCompressedPhoto(photoDataUrl, photoPath);
+    const gpsCheck = evaluateGpsQuality(coords);
 
-    let savedRecord = null;
+    // Jika Supabase aktif, gunakan waktu server PostgreSQL (anti manipulasi jam HP)
+    let serverRecord = null;
+    if (isSupabaseConfigured) {
+      serverRecord = await dbRecordAttendanceServer({
+        userId: activeUser.id,
+        mode,
+        photoUrl: storedPhotoUrl,
+        distanceMeters,
+        gpsAccuracy: gpsCheck.accuracy,
+        gpsFlag: gpsCheck.flag,
+      });
+    }
+
+    let savedRecord = serverRecord;
     setState((prev) => {
+      if (serverRecord) {
+        const others = prev.records.filter((r) => r.id !== serverRecord.id);
+        return { ...prev, records: [serverRecord, ...others] };
+      }
+
       const existingIdx = prev.records.findIndex(
         (r) => r.userId === activeUser.id && r.dateKey === key
       );
@@ -237,6 +313,8 @@ export default function App() {
           clockOutAt: null,
           clockOutPhoto: null,
           clockOutDistance: undefined,
+          gpsAccuracy: gpsCheck.accuracy,
+          gpsFlag: gpsCheck.flag,
           lateMinutes,
         };
         return { ...prev, records: [savedRecord, ...prev.records] };
@@ -249,6 +327,8 @@ export default function App() {
           clockOutAt: timestamp,
           clockOutPhoto: storedPhotoUrl,
           clockOutDistance: distanceMeters,
+          gpsAccuracy: gpsCheck.accuracy ?? updated[existingIdx].gpsAccuracy,
+          gpsFlag: gpsCheck.flag || updated[existingIdx].gpsFlag || '',
         };
         updated[existingIdx] = savedRecord;
         return { ...prev, records: updated };
@@ -260,7 +340,22 @@ export default function App() {
     setAttendanceMode(null);
     if (savedRecord) {
       try {
-        await dbUpsertAttendance(savedRecord);
+        if (!serverRecord) {
+          await dbUpsertAttendance(savedRecord);
+        }
+        const timeStr =
+          mode === 'in'
+            ? formatTimeID(savedRecord.clockInAt)
+            : formatTimeID(savedRecord.clockOutAt);
+        const flagSuffix = savedRecord.gpsFlag ? `\nCatatan: ${savedRecord.gpsFlag}` : '';
+        dispatchOwnerNotification(state.shopConfig, {
+          title: `${state.shopConfig.shopName} | ${
+            mode === 'in' ? 'Absen Masuk' : 'Absen Pulang'
+          }`,
+          message: `${activeUser.name} ${
+            mode === 'in' ? 'masuk' : 'pulang'
+          } pukul ${timeStr} (jarak ${formatDistance(distanceMeters)}).${flagSuffix}`,
+        });
         showToast(
           mode === 'in'
             ? 'Absen masuk berhasil disimpan.'
@@ -288,6 +383,10 @@ export default function App() {
     }));
     try {
       await dbInsertLeave(newReq);
+      dispatchOwnerNotification(state.shopConfig, {
+        title: `${state.shopConfig.shopName} | Pengajuan ${type}`,
+        message: `${activeUser.name} mengajukan ${type} untuk ${dateKey}: ${reason}`,
+      });
     } catch (err) {
       showToast(`Gagal sinkron izin ke server: ${err.message}`);
     }
@@ -438,6 +537,64 @@ export default function App() {
     }
   };
 
+  const handleManualAttendance = async ({
+    userId,
+    dateKey,
+    clockInAt,
+    clockOutAt,
+  }) => {
+    const emp = state.users.find((u) => u.id === userId);
+    if (!emp) return;
+    const lateMinutes = calculateLateMinutes(
+      clockInAt,
+      emp.shiftStart,
+      state.shopConfig.lateToleranceMinutes
+    );
+
+    const existing = state.records.find(
+      (r) => r.userId === userId && r.dateKey === dateKey
+    );
+    const mergedRecord = {
+      id: existing?.id || `${userId}-${dateKey}`,
+      userId,
+      dateKey,
+      clockInAt,
+      clockInPhoto: existing?.clockInPhoto || null,
+      clockInDistance: existing?.clockInDistance,
+      clockOutAt: clockOutAt || null,
+      clockOutPhoto: existing?.clockOutPhoto || null,
+      clockOutDistance: existing?.clockOutDistance,
+      lateMinutes,
+    };
+
+    setState((prev) => {
+      const others = prev.records.filter(
+        (r) => !(r.userId === userId && r.dateKey === dateKey)
+      );
+      return { ...prev, records: [mergedRecord, ...others] };
+    });
+
+    try {
+      await dbUpsertAttendance(mergedRecord);
+      showToast(`Koreksi absen ${emp.name} tersimpan.`);
+    } catch (err) {
+      showToast(`Tersimpan lokal, gagal sinkron server: ${err.message}`);
+    }
+  };
+
+  const handleDeleteAttendance = async (recordId) => {
+    setState((prev) => ({
+      ...prev,
+      records: prev.records.filter((r) => r.id !== recordId),
+    }));
+    try {
+      await dbDeleteAttendance(recordId);
+      showToast('Catatan absen telah dihapus.');
+    } catch (err) {
+      showToast(`Gagal menghapus log di server: ${err.message}`);
+    }
+  };
+
   const handleResetAllData = () => {
     setState({
       users: DEFAULT_USERS,
@@ -585,8 +742,11 @@ export default function App() {
             users={state.users}
             records={state.records}
             leaveRequests={state.leaveRequests}
+            payrollAdjustments={state.payrollAdjustments}
             shopConfig={state.shopConfig}
             onUpdateLeaveStatus={handleUpdateLeaveStatus}
+            onManualAttendance={handleManualAttendance}
+            onDeleteAttendance={handleDeleteAttendance}
             onNavigateTab={(tab) => setActiveTab(tab)}
           />
         )}

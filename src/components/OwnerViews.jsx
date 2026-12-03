@@ -1,23 +1,55 @@
 import { useEffect, useState } from 'react';
 import {
+  calculateDurationMinutes,
   formatDateID,
+  formatDuration,
   formatLongDateID,
   formatTimeID,
   getTodayKey,
 } from '../utils/storage';
 import { formatDistance, getCurrentPositionPromise } from '../utils/geo';
+import {
+  dispatchOwnerNotification,
+  isBrowserNotificationSupported,
+  requestBrowserNotificationPermission,
+} from '../utils/notify';
+import { formatMonthID, formatRupiah } from '../utils/payroll';
+import {
+  computeDisciplineReport,
+  computeLast7DaysTrend,
+  computeMonthlyPayrollBurn,
+  computeOwnerAlerts,
+  shiftDateKey,
+} from '../utils/analytics';
 import CurrencyInput from './CurrencyInput';
-import { IconCheck, IconClose, IconPin, IconSettings } from './Icons';
+import ManualAttendanceModal from './ManualAttendanceModal';
+import {
+  IconAlert,
+  IconCheck,
+  IconClose,
+  IconEdit,
+  IconPin,
+  IconSettings,
+  IconWallet,
+} from './Icons';
 
 export function OwnerToday({
   users,
   records,
   leaveRequests,
+  payrollAdjustments = {},
   shopConfig,
   onUpdateLeaveStatus,
+  onManualAttendance,
+  onDeleteAttendance,
   onNavigateTab,
 }) {
-  const [photoPreview, setPhotoPreview] = useState(null); // { empName, rec, activeType: 'in' | 'out' }
+  const todayKey = getTodayKey();
+  const [viewMode, setViewMode] = useState('daily'); // 'daily' | 'analytics'
+  const [selectedDateKey, setSelectedDateKey] = useState(() => todayKey);
+  const [selectedChartDay, setSelectedChartDay] = useState(() => todayKey);
+  const [photoPreview, setPhotoPreview] = useState(null);
+  const [manualTarget, setManualTarget] = useState(null); // { emp, dateKey, rec }
 
   useEffect(() => {
     if (!photoPreview) return;
@@ -27,18 +59,39 @@ export function OwnerToday({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [photoPreview]);
-  const todayKey = getTodayKey();
+
   const activeEmployees = users.filter(
     (u) => u.role === 'employee' && u.isActive !== false
   );
-  const todayRecords = records.filter((r) => r.dateKey === todayKey);
+  const selectedDayRecords = records.filter(
+    (r) => r.dateKey === selectedDateKey
+  );
   const presentCount = activeEmployees.filter((emp) =>
-    todayRecords.some((r) => r.userId === emp.id)
+    selectedDayRecords.some((r) => r.userId === emp.id)
   ).length;
   const activeShiftCount = activeEmployees.filter((emp) =>
-    todayRecords.some((r) => r.userId === emp.id && !r.clockOutAt)
+    selectedDayRecords.some((r) => r.userId === emp.id && !r.clockOutAt)
   ).length;
   const pendingLeaves = leaveRequests.filter((l) => l.status === 'Menunggu');
+
+  // 1. Peringatan Cepat (nyata)
+  const alerts = computeOwnerAlerts(users, records, shopConfig);
+  const totalAlerts =
+    alerts.missedClockIn.length + alerts.forgotClockOut.length;
+
+  // 2. Analisis 7 Hari Terakhir, Rapor Kedisiplinan & Estimasi Biaya Gaji
+  const trend7Days = computeLast7DaysTrend(users, records);
+  const activeChartDay =
+    trend7Days.find((d) => d.dateKey === selectedChartDay) ||
+    trend7Days[trend7Days.length - 1];
+  const disciplineReport = computeDisciplineReport(users, records);
+  const payrollBurn = computeMonthlyPayrollBurn(
+    users,
+    records,
+    payrollAdjustments
+  );
+
+  const isViewingToday = selectedDateKey === todayKey;
 
   return (
     <div className="space-y-4">
@@ -50,7 +103,7 @@ export function OwnerToday({
               {formatLongDateID(new Date())}
             </p>
             <h1 className="font-display text-2xl font-semibold tracking-tight mt-0.5">
-              Pantauan Hari Ini
+              Dashboard Owner
             </h1>
           </div>
           <button
@@ -73,229 +126,633 @@ export function OwnerToday({
       <div className="px-4 -mt-12 space-y-4">
         <section className="card-elevated grid grid-cols-3 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 text-center">
           <div className="rounded-xl bg-[var(--brand-green-soft)] p-2.5">
-            <p className="text-[11px] font-medium text-[var(--brand-green)]">Hadir</p>
+            <p className="text-[11px] font-medium text-[var(--brand-green)]">
+              {isViewingToday ? 'Hadir' : 'Hadir Tgl'}
+            </p>
             <p className="text-lg font-bold text-[var(--brand-green)] tabular-nums mt-0.5">
               {presentCount}/{activeEmployees.length}
             </p>
           </div>
           <div className="rounded-xl bg-[var(--bg-cream)] p-2.5">
-            <p className="text-[11px] font-medium text-[var(--ink-secondary)]">Aktif</p>
+            <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+              Sedang Shift
+            </p>
             <p className="text-lg font-bold text-[var(--ink-primary)] tabular-nums mt-0.5">
               {activeShiftCount}
             </p>
           </div>
           <div className="rounded-xl bg-[var(--accent-coffee-soft)] p-2.5">
-            <p className="text-[11px] font-medium text-[var(--accent-coffee)]">Izin</p>
+            <p className="text-[11px] font-medium text-[var(--accent-coffee)]">
+              Izin Pending
+            </p>
             <p className="text-lg font-bold text-[var(--accent-coffee)] tabular-nums mt-0.5">
               {pendingLeaves.length}
             </p>
           </div>
         </section>
 
-        {/* Daftar Karyawan Aktif */}
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-              Tim Aktif ({activeEmployees.length} Karyawan)
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('staff')}
-              className="text-xs font-bold text-[var(--brand-green)] hover:underline"
-            >
-              Kelola Tim
-            </button>
-          </div>
-
-          {activeEmployees.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center">
-              <p className="text-xs text-[var(--ink-secondary)]">
-                Tidak ada karyawan berstatus aktif saat ini.
-              </p>
+        {/* 1. Peringatan Cepat (muncul hanya jika ada kondisi nyata yang butuh tindakan) */}
+        {totalAlerts > 0 && (
+          <section
+            aria-label="Peringatan cepat operasional"
+            className="rounded-2xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] p-4 space-y-2.5"
+          >
+            <div className="flex items-center gap-2 text-xs font-bold text-[var(--danger)]">
+              <IconAlert className="w-4 h-4 shrink-0" />
+              <span>Perlu Perhatian ({totalAlerts})</span>
             </div>
-          ) : (
-            <ul className="space-y-3">
-              {activeEmployees.map((emp) => {
-                const rec = todayRecords.find((r) => r.userId === emp.id);
-                const statusLabel = !rec
-                  ? 'Belum Absen'
-                  : rec.clockOutAt
-                  ? 'Selesai Shift'
-                  : 'Sedang Shift';
-
-                return (
-                  <li
-                    key={emp.id}
-                    className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3"
+            <ul className="space-y-2">
+              {alerts.missedClockIn.map((item) => (
+                <li
+                  key={`miss-${item.emp.id}`}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-white)] px-3 py-2 text-xs"
+                >
+                  <span className="text-[var(--ink-primary)] font-medium">
+                    {item.message}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setManualTarget({
+                        emp: item.emp,
+                        dateKey: item.dateKey,
+                        rec: null,
+                      })
+                    }
+                    className="press-feedback shrink-0 min-h-9 rounded-lg bg-[var(--accent-coffee)] px-2.5 py-1 text-[11px] font-bold text-white"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-3">
-                        {emp.photoUrl ? (
-                          <img
-                            src={emp.photoUrl}
-                            alt={`Foto ${emp.name}`}
-                            width="40"
-                            height="40"
-                            className="h-10 w-10 shrink-0 rounded-xl border border-[var(--border-subtle)] object-cover"
-                          />
-                        ) : (
-                          <span
-                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-bold ${
-                              rec
-                                ? 'bg-[var(--brand-green)] text-white'
-                                : 'bg-[var(--surface-tint)] text-[var(--ink-primary)]'
-                            }`}
-                          >
-                            {emp.name.slice(0, 2).toUpperCase()}
-                          </span>
-                        )}
-                        <div>
-                          <p className="text-sm font-bold text-[var(--ink-primary)]">
-                            {emp.name}
-                          </p>
-                          <p className="text-xs text-[var(--ink-secondary)] tabular-nums">
-                            {emp.position || 'Barista'} | {emp.shiftStart} - {emp.shiftEnd}
-                          </p>
-                        </div>
-                      </div>
-                      <span
-                        className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                          !rec
-                            ? 'bg-[var(--surface-tint)] text-[var(--ink-secondary)]'
-                            : rec.clockOutAt
-                            ? 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
-                            : 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
-                        }`}
-                      >
-                        {statusLabel}
-                      </span>
-                    </div>
-
-                    {rec && (
-                      <div className="ticket-divider pt-3 space-y-2.5">
-                        <div className="flex items-center gap-3">
-                          {rec.clockInPhoto && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPhotoPreview({
-                                  empName: emp.name,
-                                  rec,
-                                  activeType: 'in',
-                                })
-                              }
-                              aria-label={`Perbesar foto selfie masuk ${emp.name}`}
-                              className="press-feedback group relative h-14 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--border-control)] bg-[#231A14]"
-                            >
-                              <img
-                                src={rec.clockInPhoto}
-                                alt={`Selfie masuk ${emp.name}`}
-                                width="64"
-                                height="56"
-                                className="h-full w-full object-cover"
-                              />
-                              <span className="absolute inset-x-0 bottom-0 bg-[#231A14]/75 py-0.5 text-[9px] font-bold text-white">
-                                Masuk
-                              </span>
-                            </button>
-                          )}
-                          {rec.clockOutPhoto && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPhotoPreview({
-                                  empName: emp.name,
-                                  rec,
-                                  activeType: 'out',
-                                })
-                              }
-                              aria-label={`Perbesar foto selfie pulang ${emp.name}`}
-                              className="press-feedback group relative h-14 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--border-control)] bg-[#231A14]"
-                            >
-                              <img
-                                src={rec.clockOutPhoto}
-                                alt={`Selfie pulang ${emp.name}`}
-                                width="64"
-                                height="56"
-                                className="h-full w-full object-cover"
-                              />
-                              <span className="absolute inset-x-0 bottom-0 bg-[#231A14]/75 py-0.5 text-[9px] font-bold text-white">
-                                Pulang
-                              </span>
-                            </button>
-                          )}
-                          <div className="flex-1 text-xs text-[var(--ink-secondary)] space-y-1 tabular-nums min-w-0">
-                            <p>
-                              Masuk: <strong className="text-[var(--ink-primary)]">{formatTimeID(rec.clockInAt)}</strong> ({formatDistance(rec.clockInDistance)})
-                            </p>
-                            <p>
-                              Pulang: <strong className="text-[var(--ink-primary)]">{formatTimeID(rec.clockOutAt)}</strong>
-                              {rec.clockOutDistance !== undefined ? ` (${formatDistance(rec.clockOutDistance)})` : ''}
-                            </p>
-                            {rec.lateMinutes > 0 && (
-                              <p className="font-semibold text-[var(--danger)]">
-                                Terlambat {rec.lateMinutes} menit
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        {(rec.clockInPhoto || rec.clockOutPhoto) && (
-                          <p className="text-[11px] text-[var(--ink-secondary)]">
-                            Ketuk foto untuk memperbesar bukti selfie.
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-
-        {/* Persetujuan Izin Tertunda */}
-        {pendingLeaves.length > 0 && (
-          <section className="space-y-2.5">
-            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-              Menunggu Persetujuan ({pendingLeaves.length})
-            </h2>
-            <ul className="space-y-2.5">
-              {pendingLeaves.map((req) => {
-                const emp = users.find((u) => u.id === req.userId);
-                return (
-                  <li
-                    key={req.id}
-                    className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3"
+                    Catat
+                  </button>
+                </li>
+              ))}
+              {alerts.forgotClockOut.map((item) => (
+                <li
+                  key={`forgot-${item.rec.id}`}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-white)] px-3 py-2 text-xs"
+                >
+                  <span className="text-[var(--ink-primary)] font-medium">
+                    {item.message}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setManualTarget({
+                        emp: item.emp,
+                        dateKey: item.dateKey,
+                        rec: item.rec,
+                      })
+                    }
+                    className="press-feedback shrink-0 min-h-9 rounded-lg bg-[var(--brand-green)] px-2.5 py-1 text-[11px] font-bold text-white"
                   >
-                    <div>
-                      <p className="text-sm font-bold text-[var(--ink-primary)]">
-                        {emp?.name || 'Karyawan'} | {req.type}
-                      </p>
-                      <p className="text-xs text-[var(--ink-secondary)]">
-                        {formatDateID(req.dateKey)} | {req.reason}
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateLeaveStatus(req.id, 'Ditolak')}
-                        className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
-                      >
-                        Tolak
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateLeaveStatus(req.id, 'Disetujui')}
-                        className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
-                      >
-                        Setujui
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
+                    Lengkapi
+                  </button>
+                </li>
+              ))}
             </ul>
           </section>
+        )}
+
+        {/* Switcher Mode Dashboard: Harian & Koreksi vs Analisis & Biaya */}
+        <div
+          role="group"
+          aria-label="Tampilan Dashboard Owner"
+          className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
+        >
+          <button
+            type="button"
+            aria-pressed={viewMode === 'daily'}
+            onClick={() => setViewMode('daily')}
+            className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+              viewMode === 'daily'
+                ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+            }`}
+          >
+            Harian & Koreksi
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'analytics'}
+            onClick={() => setViewMode('analytics')}
+            className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+              viewMode === 'analytics'
+                ? 'bg-[var(--brand-green)] text-white shadow-sm'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+            }`}
+          >
+            Analisis & Biaya
+          </button>
+        </div>
+
+        {viewMode === 'daily' ? (
+          <>
+            {/* Navigasi Tanggal Sebelumnya / Hari Ini */}
+            <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedDateKey((prev) => shiftDateKey(prev, -1))
+                }
+                aria-label="Tanggal sebelumnya"
+                className="press-feedback flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+              >
+                &lt;
+              </button>
+              <div className="flex-1 text-center min-w-0">
+                <p className="text-xs font-bold text-[var(--ink-primary)] truncate">
+                  {formatDateID(selectedDateKey)}
+                </p>
+                {!isViewingToday ? (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDateKey(todayKey)}
+                    className="mt-0.5 text-[11px] font-bold text-[var(--brand-green)] hover:underline"
+                  >
+                    Kembali ke Hari Ini
+                  </button>
+                ) : (
+                  <p className="text-[11px] text-[var(--ink-secondary)]">
+                    Hari Ini
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={isViewingToday}
+                onClick={() =>
+                  setSelectedDateKey((prev) => shiftDateKey(prev, 1))
+                }
+                aria-label="Tanggal berikutnya"
+                className="press-feedback flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)] disabled:opacity-40"
+              >
+                &gt;
+              </button>
+            </section>
+
+            {/* Daftar Karyawan Aktif pada Tanggal Terpilih */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Tim Aktif ({activeEmployees.length} Karyawan)
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('staff')}
+                  className="text-xs font-bold text-[var(--brand-green)] hover:underline"
+                >
+                  Kelola Tim
+                </button>
+              </div>
+
+              {activeEmployees.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center">
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Tidak ada karyawan berstatus aktif saat ini.
+                  </p>
+                </div>
+              ) : (
+                <ul className="space-y-3">
+                  {activeEmployees.map((emp) => {
+                    const rec = selectedDayRecords.find(
+                      (r) => r.userId === emp.id
+                    );
+                    const statusLabel = !rec
+                      ? 'Belum Absen'
+                      : rec.clockOutAt
+                      ? 'Selesai Shift'
+                      : 'Sedang Shift';
+
+                    return (
+                      <li
+                        key={emp.id}
+                        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-3 min-w-0">
+                            {emp.photoUrl ? (
+                              <img
+                                src={emp.photoUrl}
+                                alt={`Foto ${emp.name}`}
+                                width="40"
+                                height="40"
+                                className="h-10 w-10 shrink-0 rounded-xl border border-[var(--border-subtle)] object-cover"
+                              />
+                            ) : (
+                              <span
+                                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-bold ${
+                                  rec
+                                    ? 'bg-[var(--brand-green)] text-white'
+                                    : 'bg-[var(--surface-tint)] text-[var(--ink-primary)]'
+                                }`}
+                              >
+                                {emp.name.slice(0, 2).toUpperCase()}
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[var(--ink-primary)] truncate">
+                                {emp.name}
+                              </p>
+                              <p className="text-xs text-[var(--ink-secondary)] tabular-nums">
+                                {emp.position || 'Barista'} | {emp.shiftStart} - {emp.shiftEnd}
+                              </p>
+                            </div>
+                          </div>
+                          <span
+                            className={`rounded-lg px-2.5 py-1 text-xs font-semibold shrink-0 ${
+                              !rec
+                                ? 'bg-[var(--surface-tint)] text-[var(--ink-secondary)]'
+                                : rec.clockOutAt
+                                ? 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                                : 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </div>
+
+                        {rec && (
+                          <div className="ticket-divider pt-3 space-y-2.5">
+                            <div className="flex items-center gap-3">
+                              {rec.clockInPhoto && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPhotoPreview({
+                                      empName: emp.name,
+                                      rec,
+                                      activeType: 'in',
+                                    })
+                                  }
+                                  aria-label={`Perbesar foto selfie masuk ${emp.name}`}
+                                  className="press-feedback group relative h-14 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--border-control)] bg-[#231A14]"
+                                >
+                                  <img
+                                    src={rec.clockInPhoto}
+                                    alt={`Selfie masuk ${emp.name}`}
+                                    width="64"
+                                    height="56"
+                                    className="h-full w-full object-cover"
+                                  />
+                                  <span className="absolute inset-x-0 bottom-0 bg-[#231A14]/75 py-0.5 text-[9px] font-bold text-white">
+                                    Masuk
+                                  </span>
+                                </button>
+                              )}
+                              {rec.clockOutPhoto && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPhotoPreview({
+                                      empName: emp.name,
+                                      rec,
+                                      activeType: 'out',
+                                    })
+                                  }
+                                  aria-label={`Perbesar foto selfie pulang ${emp.name}`}
+                                  className="press-feedback group relative h-14 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--border-control)] bg-[#231A14]"
+                                >
+                                  <img
+                                    src={rec.clockOutPhoto}
+                                    alt={`Selfie pulang ${emp.name}`}
+                                    width="64"
+                                    height="56"
+                                    className="h-full w-full object-cover"
+                                  />
+                                  <span className="absolute inset-x-0 bottom-0 bg-[#231A14]/75 py-0.5 text-[9px] font-bold text-white">
+                                    Pulang
+                                  </span>
+                                </button>
+                              )}
+                              <div className="flex-1 text-xs text-[var(--ink-secondary)] space-y-1 tabular-nums min-w-0">
+                                <p>
+                                  Masuk:{' '}
+                                  <strong className="text-[var(--ink-primary)]">
+                                    {formatTimeID(rec.clockInAt)}
+                                  </strong>{' '}
+                                  {rec.clockInDistance !== undefined
+                                    ? `(${formatDistance(rec.clockInDistance)})`
+                                    : '(Manual)'}
+                                </p>
+                                <p>
+                                  Pulang:{' '}
+                                  <strong className="text-[var(--ink-primary)]">
+                                    {formatTimeID(rec.clockOutAt)}
+                                  </strong>
+                                  {rec.clockOutDistance !== undefined
+                                    ? ` (${formatDistance(rec.clockOutDistance)})`
+                                    : ''}
+                                </p>
+                                {rec.clockOutAt && (
+                                  <p>
+                                    Durasi:{' '}
+                                    <strong className="text-[var(--ink-primary)]">
+                                      {formatDuration(
+                                        calculateDurationMinutes(
+                                          rec.clockInAt,
+                                          rec.clockOutAt
+                                        )
+                                      )}
+                                    </strong>
+                                  </p>
+                                )}
+                                {rec.lateMinutes > 0 && (
+                                  <p className="font-semibold text-[var(--danger)]">
+                                    Terlambat {rec.lateMinutes} menit
+                                  </p>
+                                )}
+                                {rec.gpsFlag && (
+                                  <p className="font-semibold text-[var(--accent-coffee)]">
+                                    {rec.gpsFlag}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Tombol Koreksi / Catat Manual oleh Owner */}
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <span className="text-[11px] text-[var(--ink-secondary)]">
+                            {rec && (rec.clockInPhoto || rec.clockOutPhoto)
+                              ? 'Ketuk foto untuk memperbesar.'
+                              : 'Butuh penyesuaian jam?'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setManualTarget({
+                                emp,
+                                dateKey: selectedDateKey,
+                                rec: rec || null,
+                              })
+                            }
+                            className="press-feedback min-h-10 inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3 py-1.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                          >
+                            <IconEdit className="w-3.5 h-3.5" />
+                            {rec ? 'Koreksi Jam' : 'Catat Manual'}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            {/* Persetujuan Izin Tertunda */}
+            {pendingLeaves.length > 0 && (
+              <section className="space-y-2.5">
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Menunggu Persetujuan ({pendingLeaves.length})
+                </h2>
+                <ul className="space-y-2.5">
+                  {pendingLeaves.map((req) => {
+                    const emp = users.find((u) => u.id === req.userId);
+                    return (
+                      <li
+                        key={req.id}
+                        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3"
+                      >
+                        <div>
+                          <p className="text-sm font-bold text-[var(--ink-primary)]">
+                            {emp?.name || 'Karyawan'} | {req.type}
+                          </p>
+                          <p className="text-xs text-[var(--ink-secondary)]">
+                            {formatDateID(req.dateKey)} | {req.reason}
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateLeaveStatus(req.id, 'Ditolak')}
+                            className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
+                          >
+                            Tolak
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateLeaveStatus(req.id, 'Disetujui')}
+                            className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                          >
+                            Setujui
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+          </>
+        ) : (
+          /* MODE ANALISIS & BIAYA */
+          <div className="space-y-4">
+            {/* 4. Estimasi Biaya Gaji Berjalan Bulan Ini */}
+            <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-[var(--ink-secondary)]">
+                    Estimasi Biaya Gaji ({formatMonthID(payrollBurn.monthKey)})
+                  </p>
+                  <p className="font-display text-2xl font-bold text-[var(--brand-green)] tabular-nums mt-0.5">
+                    {formatRupiah(payrollBurn.totalNet)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('payroll')}
+                  className="press-feedback min-h-10 inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand-green-soft)] px-3 py-1.5 text-xs font-bold text-[var(--brand-green)]"
+                >
+                  <IconWallet className="w-3.5 h-3.5" />
+                  Slip Gaji
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-cream)] p-3 text-[11px] tabular-nums">
+                <div>
+                  <p className="text-[var(--ink-secondary)]">Gaji Pokok</p>
+                  <p className="font-bold text-[var(--ink-primary)] mt-0.5">
+                    {formatRupiah(payrollBurn.totalBase)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[var(--ink-secondary)]">Transport</p>
+                  <p className="font-bold text-[var(--ink-primary)] mt-0.5">
+                    {formatRupiah(payrollBurn.totalTransport)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[var(--ink-secondary)]">
+                    Lembur ({payrollBurn.overtimeSharePct}%)
+                  </p>
+                  <p className="font-bold text-[var(--accent-coffee)] mt-0.5">
+                    {formatRupiah(payrollBurn.totalOvertime)}
+                  </p>
+                </div>
+              </div>
+            </section>
+
+            {/* 3. Grafik Batang 7 Hari Terakhir */}
+            <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Apakah shift 7 hari terakhir terisi penuh?
+                </h2>
+                <div className="mt-1 flex items-center gap-3 text-[11px] text-[var(--ink-secondary)]">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-[var(--brand-green)]" />
+                    Tepat Waktu
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-[var(--danger)]" />
+                    Terlambat
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1.5 pt-1">
+                {trend7Days.map((day) => {
+                  const isPicked = day.dateKey === activeChartDay?.dateKey;
+                  const onTimePct = Math.round(
+                    (day.onTime / day.activeCount) * 100
+                  );
+                  const latePct = Math.round(
+                    (day.late / day.activeCount) * 100
+                  );
+
+                  return (
+                    <button
+                      key={day.dateKey}
+                      type="button"
+                      aria-pressed={isPicked}
+                      aria-label={`Tren ${formatDateID(day.dateKey)}: ${day.total} hadir`}
+                      onClick={() => setSelectedChartDay(day.dateKey)}
+                      className={`press-feedback flex flex-col items-center gap-1.5 rounded-xl p-1.5 border ${
+                        isPicked
+                          ? 'border-[var(--brand-green)] bg-[var(--brand-green-soft)]'
+                          : 'border-transparent hover:bg-[var(--bg-cream)]'
+                      }`}
+                    >
+                      <span className="text-[10px] font-bold text-[var(--ink-primary)] tabular-nums">
+                        {day.total}/{day.activeCount}
+                      </span>
+                      <div className="flex h-20 w-5 flex-col-reverse overflow-hidden rounded-md bg-[var(--surface-tint)] border border-[var(--border-subtle)]">
+                        {day.onTime > 0 && (
+                          <div
+                            style={{ height: `${onTimePct}%` }}
+                            className="w-full bg-[var(--brand-green)]"
+                          />
+                        )}
+                        {day.late > 0 && (
+                          <div
+                            style={{ height: `${latePct}%` }}
+                            className="w-full bg-[var(--danger)]"
+                          />
+                        )}
+                      </div>
+                      <span className="text-[10px] font-semibold text-[var(--ink-secondary)]">
+                        {day.shortDay}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeChartDay && (
+                <div className="ticket-divider pt-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="text-[var(--ink-secondary)] tabular-nums">
+                    <strong className="text-[var(--ink-primary)]">
+                      {formatDateID(activeChartDay.dateKey)}:
+                    </strong>{' '}
+                    {activeChartDay.total} hadir ({activeChartDay.onTime} tepat
+                    waktu, {activeChartDay.late} telat)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDateKey(activeChartDay.dateKey);
+                      setViewMode('daily');
+                    }}
+                    className="press-feedback shrink-0 min-h-9 rounded-lg bg-[var(--bg-cream)] border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--brand-green)]"
+                  >
+                    Detail
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* 2. Rapor Kedisiplinan per Karyawan Bulan Ini */}
+            <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Rapor Kedisiplinan ({formatMonthID(payrollBurn.monthKey)})
+                </h2>
+                <p className="text-xs text-[var(--ink-secondary)]">
+                  Persentase tepat waktu, keterlambatan, dan jam kerja nyata tiap karyawan.
+                </p>
+              </div>
+
+              {disciplineReport.length === 0 ? (
+                <p className="text-xs text-[var(--ink-secondary)]">
+                  Belum ada karyawan aktif.
+                </p>
+              ) : (
+                <ul className="space-y-3">
+                  {disciplineReport.map((item) => (
+                    <li
+                      key={item.emp.id}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-[var(--ink-primary)]">
+                          {item.emp.name}
+                        </p>
+                        <span className="text-xs font-bold text-[var(--brand-green)] tabular-nums">
+                          {item.onTimeRate !== null
+                            ? `${item.onTimeRate}% Tepat Waktu`
+                            : 'Belum ada data'}
+                        </span>
+                      </div>
+
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-white)] border border-[var(--border-subtle)]">
+                        <div
+                          style={{ width: `${item.onTimeRate ?? 0}%` }}
+                          className="h-full bg-[var(--brand-green)]"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                        <div>
+                          Hadir:{' '}
+                          <strong className="text-[var(--ink-primary)]">
+                            {item.totalDays} hr
+                          </strong>
+                        </div>
+                        <div>
+                          Telat:{' '}
+                          <strong
+                            className={
+                              item.lateDays > 0
+                                ? 'text-[var(--danger)]'
+                                : 'text-[var(--ink-primary)]'
+                            }
+                          >
+                            {item.lateDays}x ({item.totalLateMinutes} mnt)
+                          </strong>
+                        </div>
+                        <div className="text-right">
+                          Lembur:{' '}
+                          <strong className="text-[var(--ink-primary)]">
+                            {item.overtimeHours} jam
+                          </strong>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
         )}
       </div>
 
@@ -388,6 +845,18 @@ export function OwnerToday({
           </div>
         </div>
       )}
+
+      {/* Modal Koreksi Absen Manual oleh Owner */}
+      {manualTarget && (
+        <ManualAttendanceModal
+          employee={manualTarget.emp}
+          dateKey={manualTarget.dateKey}
+          existingRecord={manualTarget.rec}
+          onSave={onManualAttendance}
+          onDelete={onDeleteAttendance}
+          onClose={() => setManualTarget(null)}
+        />
+      )}
     </div>
   );
 }
@@ -410,10 +879,72 @@ export function OwnerSettings({
   const [defTrans, setDefTrans] = useState(String(shopConfig.defaultTransportPerDay ?? 10000));
   const [defOt, setDefOt] = useState(String(shopConfig.defaultOvertimePerHour ?? 8000));
 
+  const [enableBrowserNotif, setEnableBrowserNotif] = useState(
+    Boolean(shopConfig.enableBrowserNotif)
+  );
+  const [tgToken, setTgToken] = useState(shopConfig.telegramBotToken || '');
+  const [tgChatId, setTgChatId] = useState(shopConfig.telegramChatId || '');
+  const [webhookUrl, setWebhookUrl] = useState(shopConfig.notifyWebhookUrl || '');
+  const [notifStatus, setNotifStatus] = useState('');
+  const [notifTesting, setNotifTesting] = useState(false);
+
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsMessage, setGpsMessage] = useState('');
   const [gpsError, setGpsError] = useState('');
   const [rateSaved, setRateSaved] = useState('');
+
+  const handleToggleBrowserNotif = async () => {
+    if (enableBrowserNotif) {
+      setEnableBrowserNotif(false);
+      onSaveShopConfig({ ...shopConfig, enableBrowserNotif: false });
+      setNotifStatus('Notifikasi browser dimatikan.');
+      return;
+    }
+    const perm = await requestBrowserNotificationPermission();
+    if (perm === 'granted') {
+      setEnableBrowserNotif(true);
+      onSaveShopConfig({ ...shopConfig, enableBrowserNotif: true });
+      setNotifStatus('Notifikasi browser aktif di perangkat ini.');
+    } else if (perm === 'unsupported') {
+      setNotifStatus('Browser ini belum mendukung Notifikasi Web.');
+    } else {
+      setNotifStatus('Izin notifikasi ditolak browser. Aktifkan di pengaturan situs.');
+    }
+  };
+
+  const handleSaveNotifConfig = (e) => {
+    e.preventDefault();
+    onSaveShopConfig({
+      ...shopConfig,
+      enableBrowserNotif,
+      telegramBotToken: tgToken.trim(),
+      telegramChatId: tgChatId.trim(),
+      notifyWebhookUrl: webhookUrl.trim(),
+    });
+    setNotifStatus('Pengaturan notifikasi Owner tersimpan.');
+  };
+
+  const handleTestNotif = async () => {
+    setNotifTesting(true);
+    setNotifStatus('');
+    const testCfg = {
+      ...shopConfig,
+      enableBrowserNotif,
+      telegramBotToken: tgToken.trim(),
+      telegramChatId: tgChatId.trim(),
+      notifyWebhookUrl: webhookUrl.trim(),
+    };
+    const channels = await dispatchOwnerNotification(testCfg, {
+      title: `${shopConfig.shopName} | Tes Notifikasi`,
+      message: 'Notifikasi otomatis absensi & izin sudah terhubung ke HP Owner.',
+    });
+    setNotifTesting(false);
+    if (channels.length > 0) {
+      setNotifStatus(`Tes notifikasi terkirim via: ${channels.join(', ')}.`);
+    } else {
+      setNotifStatus('Aktifkan Notifikasi Browser atau isi Telegram/Webhook terlebih dahulu.');
+    }
+  };
 
   const handleUseCurrentGps = async () => {
     setGpsLoading(true);
@@ -648,6 +1179,115 @@ export function OwnerSettings({
         >
           Simpan Tarif Default
         </button>
+      </form>
+
+      {/* Notifikasi Otomatis ke HP Owner */}
+      <form
+        onSubmit={handleSaveNotifConfig}
+        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-4"
+      >
+        <div>
+          <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+            Notifikasi Otomatis ke Owner
+          </h2>
+          <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+            Terima info langsung saat karyawan absen masuk, pulang, atau mengajukan izin.
+          </p>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-[var(--bg-cream)] p-3">
+          <div>
+            <p className="text-xs font-bold text-[var(--ink-primary)]">
+              Notifikasi Browser / HP
+            </p>
+            <p className="text-[11px] text-[var(--ink-secondary)]">
+              {isBrowserNotificationSupported()
+                ? 'Muncul otomatis saat aplikasi Owner dibuka'
+                : 'Tidak didukung browser ini'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleToggleBrowserNotif}
+            aria-pressed={enableBrowserNotif}
+            className={`press-feedback min-h-10 shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold ${
+              enableBrowserNotif
+                ? 'bg-[var(--brand-green)] text-white'
+                : 'border border-[var(--border-control)] bg-[var(--surface-white)] text-[var(--ink-primary)]'
+            }`}
+          >
+            {enableBrowserNotif ? 'Aktif' : 'Aktifkan'}
+          </button>
+        </div>
+
+        <div className="ticket-divider pt-3 space-y-3">
+          <p className="text-xs font-bold text-[var(--ink-secondary)]">
+            Kirim ke Telegram / Webhook (Opsional, tetap masuk meski app ditutup)
+          </p>
+          <div className="space-y-1">
+            <label htmlFor="tg-token" className="block text-xs font-semibold text-[var(--ink-primary)]">
+              Telegram Bot Token
+            </label>
+            <input
+              id="tg-token"
+              type="password"
+              value={tgToken}
+              onChange={(e) => setTgToken(e.target.value)}
+              placeholder="123456:ABC-DEF... (dari @BotFather)"
+              className="w-full min-h-11 rounded-xl border border-[var(--border-control)] px-3 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="tg-chat" className="block text-xs font-semibold text-[var(--ink-primary)]">
+              Telegram Chat ID Owner
+            </label>
+            <input
+              id="tg-chat"
+              type="text"
+              inputMode="numeric"
+              value={tgChatId}
+              onChange={(e) => setTgChatId(e.target.value)}
+              placeholder="Contoh: 987654321"
+              className="w-full min-h-11 rounded-xl border border-[var(--border-control)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="notif-webhook" className="block text-xs font-semibold text-[var(--ink-primary)]">
+              Webhook URL (n8n / Fonnte WA / Discord)
+            </label>
+            <input
+              id="notif-webhook"
+              type="url"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full min-h-11 rounded-xl border border-[var(--border-control)] px-3 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+        </div>
+
+        {notifStatus && (
+          <p role="status" className="rounded-xl bg-[var(--brand-green-soft)] px-3 py-2 text-xs font-semibold text-[var(--brand-green)]">
+            {notifStatus}
+          </p>
+        )}
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={handleTestNotif}
+            disabled={notifTesting}
+            className="press-feedback min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-2.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)] disabled:opacity-50"
+          >
+            {notifTesting ? 'Mengirim...' : 'Tes Notifikasi'}
+          </button>
+          <button
+            type="submit"
+            className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2.5 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+          >
+            Simpan Notifikasi
+          </button>
+        </div>
       </form>
 
       {/* Reset Data Lokal */}

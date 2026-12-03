@@ -50,6 +50,10 @@ function mapShopFromDb(row) {
     defaultBaseSalary: row.default_base_salary ?? 2000000,
     defaultTransportPerDay: row.default_transport_per_day ?? 10000,
     defaultOvertimePerHour: row.default_overtime_per_hour ?? 8000,
+    enableBrowserNotif: Boolean(row.enable_browser_notif),
+    telegramBotToken: row.telegram_bot_token || '',
+    telegramChatId: row.telegram_chat_id || '',
+    notifyWebhookUrl: row.notify_webhook_url || '',
   };
 }
 
@@ -114,6 +118,8 @@ function mapRecordFromDb(row) {
     clockOutAt: row.clock_out_at || null,
     clockOutPhoto: row.clock_out_photo || null,
     clockOutDistance: row.clock_out_distance ?? undefined,
+    gpsAccuracy: row.gps_accuracy ?? null,
+    gpsFlag: row.gps_flag || '',
     lateMinutes: row.late_minutes ?? 0,
   };
 }
@@ -215,6 +221,10 @@ export async function dbSaveShopConfig(cfg) {
     default_base_salary: Number(cfg.defaultBaseSalary ?? 2000000),
     default_transport_per_day: Number(cfg.defaultTransportPerDay ?? 10000),
     default_overtime_per_hour: Number(cfg.defaultOvertimePerHour ?? 8000),
+    enable_browser_notif: Boolean(cfg.enableBrowserNotif),
+    telegram_bot_token: cfg.telegramBotToken || '',
+    telegram_chat_id: cfg.telegramChatId || '',
+    notify_webhook_url: cfg.notifyWebhookUrl || '',
     updated_at: new Date().toISOString(),
   });
   if (error) throw new Error(error.message);
@@ -244,8 +254,75 @@ export async function dbUpsertAttendance(rec) {
     clock_out_at: rec.clockOutAt || null,
     clock_out_photo: rec.clockOutPhoto || null,
     clock_out_distance: rec.clockOutDistance ?? null,
+    gps_accuracy: rec.gpsAccuracy ?? null,
+    gps_flag: rec.gpsFlag || '',
     late_minutes: rec.lateMinutes ?? 0,
   });
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * Mencatat absen menggunakan waktu server PostgreSQL (anti manipulasi jam HP).
+ * Jika fungsi RPC belum dipasang di Supabase, otomatis fallback ke upsert biasa.
+ */
+export async function dbRecordAttendanceServer({
+  userId,
+  mode,
+  photoUrl,
+  distanceMeters,
+  gpsAccuracy,
+  gpsFlag,
+}) {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase.rpc('record_attendance_server', {
+    p_user_id: userId,
+    p_mode: mode,
+    p_photo_url: photoUrl || null,
+    p_distance: distanceMeters ?? null,
+    p_gps_accuracy: gpsAccuracy ?? null,
+    p_gps_flag: gpsFlag || '',
+  });
+  if (error) {
+    return null;
+  }
+  return data ? mapRecordFromDb(data) : null;
+}
+
+export function subscribeOwnerRealtime({ onAttendanceEvent, onLeaveEvent }) {
+  if (!isSupabaseConfigured || !supabase) return () => {};
+  const channel = supabase
+    .channel('nara-owner-live')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'attendance_records' },
+      (payload) => {
+        if (payload.new && onAttendanceEvent) {
+          onAttendanceEvent(mapRecordFromDb(payload.new), payload.eventType);
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'leave_requests' },
+      (payload) => {
+        if (payload.new && onLeaveEvent) {
+          onLeaveEvent(mapLeaveFromDb(payload.new));
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+}
+
+export async function dbDeleteAttendance(recId) {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { error } = await supabase
+    .from('attendance_records')
+    .delete()
+    .eq('id', recId);
   if (error) throw new Error(error.message);
 }
 

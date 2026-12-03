@@ -65,6 +65,10 @@ export const DEFAULT_SHOP_CONFIG = {
   defaultBaseSalary: 2000000,
   defaultTransportPerDay: 10000,
   defaultOvertimePerHour: 8000,
+  enableBrowserNotif: false,
+  telegramBotToken: '',
+  telegramChatId: '',
+  notifyWebhookUrl: '',
 };
 
 function normalizeUser(u, config) {
