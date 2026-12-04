@@ -25,6 +25,7 @@ import {
   IconPin,
   IconWallet,
 } from './Icons';
+import CurrencyInput from './CurrencyInput';
 import PayslipModal from './PayslipModal';
 
 const WEEK_LABELS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
@@ -541,7 +542,7 @@ export function EmployeeHome({
               </span>
               <div>
                 <p className="text-xs font-bold text-[var(--ink-primary)]">
-                  Izin & Shift
+                  Izin & Kasbon
                 </p>
                 <p className="text-[11px] text-[var(--ink-secondary)]">
                   Ajukan ke Owner
@@ -790,15 +791,33 @@ export function EmployeeHistory({ user, records, onGoToClockIn }) {
   );
 }
 
-export function EmployeeLeave({ user, leaveRequests, onSubmitLeave }) {
+export function EmployeeLeave({
+  user,
+  leaveRequests,
+  kasbonRequests = [],
+  onSubmitLeave,
+  onSubmitKasbon,
+}) {
+  const [subTab, setSubTab] = useState('leave'); // 'leave' | 'kasbon'
   const [type, setType] = useState('Izin');
   const [dateKey, setDateKey] = useState(() => getTodayKey());
   const [reason, setReason] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  // Form Kasbon
+  const [kasbonAmount, setKasbonAmount] = useState('');
+  const [kasbonMonth, setKasbonMonth] = useState(() => getMonthKey());
+  const [kasbonReason, setKasbonReason] = useState('');
+  const [kasbonError, setKasbonError] = useState('');
+  const [kasbonSuccess, setKasbonSuccess] = useState('');
+
   const myRequests = leaveRequests
     .filter((req) => req.userId === user.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const myKasbons = kasbonRequests
+    .filter((k) => k.userId === user.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const handleSubmit = (e) => {
@@ -816,20 +835,199 @@ export function EmployeeLeave({ user, leaveRequests, onSubmitLeave }) {
       reason: reason.trim(),
     });
     setReason('');
-    setSuccessMsg('Pengajuan terkirim ke Owner.');
+    setSuccessMsg('Pengajuan izin terkirim ke Owner.');
+  };
+
+  const handleSubmitKasbonForm = (e) => {
+    e.preventDefault();
+    setKasbonError('');
+    setKasbonSuccess('');
+    const numAmount = Number(kasbonAmount || 0);
+    if (numAmount < 10000) {
+      setKasbonError('Minimal nominal pengajuan kasbon adalah Rp 10.000.');
+      return;
+    }
+    if (!kasbonReason.trim()) {
+      setKasbonError('Tuliskan keperluan kasbon agar Owner dapat meninjau.');
+      return;
+    }
+    onSubmitKasbon({
+      userId: user.id,
+      monthKey: kasbonMonth,
+      amount: numAmount,
+      reason: kasbonReason.trim(),
+    });
+    setKasbonAmount('');
+    setKasbonReason('');
+    setKasbonSuccess('Pengajuan kasbon terkirim ke Owner.');
   };
 
   return (
     <div className="space-y-4">
       <h1 className="font-display text-2xl font-semibold text-[var(--ink-primary)]">
-        Pengajuan Izin & Shift
+        Pengajuan Karyawan
       </h1>
 
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-4"
-        noValidate
+      {/* Switcher Izin & Shift vs Kasbon */}
+      <div
+        role="group"
+        aria-label="Pilih jenis pengajuan"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
       >
+        <button
+          type="button"
+          aria-pressed={subTab === 'leave'}
+          onClick={() => setSubTab('leave')}
+          className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+            subTab === 'leave'
+              ? 'bg-[var(--brand-green)] text-white shadow-sm'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+          }`}
+        >
+          Izin & Shift
+        </button>
+        <button
+          type="button"
+          aria-pressed={subTab === 'kasbon'}
+          onClick={() => setSubTab('kasbon')}
+          className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+            subTab === 'kasbon'
+              ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+          }`}
+        >
+          Ajukan Kasbon
+        </button>
+      </div>
+
+      {subTab === 'kasbon' ? (
+        <>
+          <form
+            onSubmit={handleSubmitKasbonForm}
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-4"
+            noValidate
+          >
+            <p className="rounded-xl bg-[var(--bg-cream)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)] leading-relaxed">
+              Jika disetujui oleh Owner, nominal kasbon ini akan <strong>otomatis memotong gaji</strong> Anda pada periode bulan yang dipilih.
+            </p>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="kasbon-amount"
+                className="block text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                Nominal Kasbon
+              </label>
+              <CurrencyInput
+                id="kasbon-amount"
+                value={kasbonAmount}
+                onChange={(val) => setKasbonAmount(val)}
+                placeholder="100.000"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="kasbon-month"
+                className="block text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                Potong dari Gaji Bulan
+              </label>
+              <input
+                id="kasbon-month"
+                type="month"
+                value={kasbonMonth}
+                onChange={(e) => setKasbonMonth(e.target.value)}
+                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="kasbon-reason"
+                className="block text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                Keperluan / Keterangan
+              </label>
+              <textarea
+                id="kasbon-reason"
+                rows="3"
+                value={kasbonReason}
+                onChange={(e) => setKasbonReason(e.target.value)}
+                placeholder="Contoh: Kebutuhan mendadak keluarga"
+                className="w-full rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] p-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/70"
+              />
+            </div>
+
+            {kasbonError && (
+              <p role="alert" className="rounded-xl bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs font-semibold text-[var(--danger)]">
+                {kasbonError}
+              </p>
+            )}
+            {kasbonSuccess && (
+              <p role="status" className="rounded-xl bg-[var(--brand-green-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--brand-green)]">
+                {kasbonSuccess}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              className="press-feedback w-full min-h-12 rounded-xl bg-[var(--accent-coffee)] px-4 py-3 text-sm font-bold text-white hover:bg-[var(--accent-coffee-dark)]"
+            >
+              Ajukan Kasbon ke Owner
+            </button>
+          </form>
+
+          <section className="space-y-2.5">
+            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+              Riwayat Pengajuan Kasbon Anda
+            </h2>
+            {myKasbons.length === 0 ? (
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center">
+                <p className="text-xs text-[var(--ink-secondary)]">
+                  Belum ada pengajuan kasbon.
+                </p>
+              </div>
+            ) : (
+              <ul className="space-y-2.5">
+                {myKasbons.map((k) => (
+                  <li
+                    key={k.id}
+                    className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-base font-bold text-[var(--ink-primary)] tabular-nums">
+                        {formatRupiah(k.amount)}
+                      </span>
+                      <span
+                        className={`rounded-lg px-2 py-0.5 text-xs font-semibold ${
+                          k.status === 'Disetujui'
+                            ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                            : k.status === 'Ditolak'
+                            ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                            : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                        }`}
+                      >
+                        {k.status}
+                      </span>
+                    </div>
+                    <p className="text-xs font-medium text-[var(--ink-secondary)]">
+                      Potong gaji: {formatMonthID(k.monthKey)}
+                    </p>
+                    <p className="text-xs text-[var(--ink-secondary)]">{k.reason}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <form
+            onSubmit={handleSubmit}
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-4"
+            noValidate
+          >
         <fieldset className="space-y-2 border-0 p-0 m-0">
           <legend className="block text-xs font-semibold text-[var(--ink-primary)]">
             Jenis Pengajuan
@@ -947,6 +1145,8 @@ export function EmployeeLeave({ user, leaveRequests, onSubmitLeave }) {
           </ul>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 }

@@ -37,9 +37,11 @@ export function OwnerToday({
   users,
   records,
   leaveRequests,
+  kasbonRequests = [],
   payrollAdjustments = {},
   shopConfig,
   onUpdateLeaveStatus,
+  onUpdateKasbonStatus,
   onManualAttendance,
   onDeleteAttendance,
   onNavigateTab,
@@ -73,6 +75,8 @@ export function OwnerToday({
     selectedDayRecords.some((r) => r.userId === emp.id && !r.clockOutAt)
   ).length;
   const pendingLeaves = leaveRequests.filter((l) => l.status === 'Menunggu');
+  const pendingKasbons = kasbonRequests.filter((k) => k.status === 'Menunggu');
+  const totalPendingRequests = pendingLeaves.length + pendingKasbons.length;
 
   // 1. Peringatan Cepat (nyata)
   const alerts = computeOwnerAlerts(users, records, shopConfig);
@@ -88,7 +92,8 @@ export function OwnerToday({
   const payrollBurn = computeMonthlyPayrollBurn(
     users,
     records,
-    payrollAdjustments
+    payrollAdjustments,
+    kasbonRequests
   );
 
   const isViewingToday = selectedDateKey === todayKey;
@@ -143,10 +148,10 @@ export function OwnerToday({
           </div>
           <div className="rounded-xl bg-[var(--accent-coffee-soft)] p-2.5">
             <p className="text-[11px] font-medium text-[var(--accent-coffee)]">
-              Izin Pending
+              Pending
             </p>
             <p className="text-lg font-bold text-[var(--accent-coffee)] tabular-nums mt-0.5">
-              {pendingLeaves.length}
+              {totalPendingRequests}
             </p>
           </div>
         </section>
@@ -498,6 +503,56 @@ export function OwnerToday({
                 </ul>
               )}
             </section>
+
+            {/* Persetujuan Kasbon Tertunda */}
+            {pendingKasbons.length > 0 && (
+              <section className="space-y-2.5">
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Pengajuan Kasbon ({pendingKasbons.length})
+                </h2>
+                <ul className="space-y-2.5">
+                  {pendingKasbons.map((k) => {
+                    const emp = users.find((u) => u.id === k.userId);
+                    return (
+                      <li
+                        key={k.id}
+                        className="rounded-2xl border border-[var(--accent-coffee)]/35 bg-[var(--surface-white)] p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-bold text-[var(--ink-primary)]">
+                              {emp?.name || 'Karyawan'} | Kasbon
+                            </p>
+                            <p className="text-xs text-[var(--ink-secondary)]">
+                              Potong gaji {formatMonthID(k.monthKey)} | {k.reason}
+                            </p>
+                          </div>
+                          <span className="font-display text-base font-bold text-[var(--accent-coffee)] tabular-nums shrink-0">
+                            {formatRupiah(k.amount)}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateKasbonStatus(k.id, 'Ditolak')}
+                            className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
+                          >
+                            Tolak
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateKasbonStatus(k.id, 'Disetujui')}
+                            className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                          >
+                            Setujui & Potong Gaji
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
 
             {/* Persetujuan Izin Tertunda */}
             {pendingLeaves.length > 0 && (

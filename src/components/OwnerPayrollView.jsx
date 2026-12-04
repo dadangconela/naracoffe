@@ -15,6 +15,7 @@ export default function OwnerPayrollView({
   records,
   shopConfig,
   payrollAdjustments,
+  kasbonRequests = [],
   payslips,
   onSaveAdjustment,
   onPublishPayslip,
@@ -34,7 +35,7 @@ export default function OwnerPayrollView({
   const payrollList = employees.map((emp) => {
     const adjKey = `${emp.id}-${monthKey}`;
     const adj = payrollAdjustments[adjKey] || {};
-    const calc = computeMonthlyPayroll(emp, records, monthKey, adj);
+    const calc = computeMonthlyPayroll(emp, records, monthKey, adj, kasbonRequests);
     const published = payslips.find(
       (p) => p.userId === emp.id && p.monthKey === monthKey
     );
@@ -198,10 +199,16 @@ export default function OwnerPayrollView({
                     <span className="font-semibold">+{formatRupiah(calc.bonus)}</span>
                   </div>
                 )}
+                {calc.kasbonTotal > 0 && (
+                  <div className="flex justify-between text-[var(--danger)]">
+                    <span>Kasbon Disetujui ({calc.kasbonCount}x)</span>
+                    <span className="font-semibold">-{formatRupiah(calc.kasbonTotal)}</span>
+                  </div>
+                )}
                 {calc.deduction > 0 && (
                   <div className="flex justify-between text-[var(--danger)]">
                     <span>
-                      Potongan/Kasbon{calc.deductionNote ? ` (${calc.deductionNote})` : ''}
+                      Potongan Manual{calc.deductionNote ? ` (${calc.deductionNote})` : ''}
                     </span>
                     <span className="font-semibold">-{formatRupiah(calc.deduction)}</span>
                   </div>

@@ -32,11 +32,22 @@ export function printPayslipA5Landscape(slip, shopName = 'Nara Coffe') {
         </tr>`
       : '';
 
+  const kasbonRow =
+    slip.kasbonTotal > 0
+      ? `<tr>
+          <td>
+            <div class="row-title">Kasbon Disetujui</div>
+            <div class="row-sub">Otomatis dari pengajuan kasbon</div>
+          </td>
+          <td class="amount minus">-${escapeHtml(formatRupiah(slip.kasbonTotal))}</td>
+        </tr>`
+      : '';
+
   const deductionRow =
     slip.deduction > 0
       ? `<tr>
           <td>
-            <div class="row-title">Potongan / Kasbon</div>
+            <div class="row-title">Potongan Manual</div>
             ${slip.deductionNote ? `<div class="row-sub">${escapeHtml(slip.deductionNote)}</div>` : ''}
           </td>
           <td class="amount minus">-${escapeHtml(formatRupiah(slip.deduction))}</td>
@@ -291,6 +302,7 @@ export function printPayslipA5Landscape(slip, shopName = 'Nara Coffe') {
               <td class="amount">${escapeHtml(formatRupiah(slip.overtimeTotal))}</td>
             </tr>
             ${bonusRow}
+            ${kasbonRow}
             ${deductionRow}
           </tbody>
         </table>

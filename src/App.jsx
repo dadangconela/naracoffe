@@ -9,6 +9,7 @@ import {
   saveAppState,
 } from './utils/storage';
 import { formatDistance } from './utils/geo';
+import { formatMonthID, formatRupiah } from './utils/payroll';
 import {
   dispatchOwnerNotification,
   evaluateGpsQuality,
@@ -18,9 +19,11 @@ import { isSupabaseConfigured } from './lib/supabase';
 import {
   dbDeleteAttendance,
   dbDeleteEmployee,
+  dbInsertKasbon,
   dbInsertLeave,
   dbRecordAttendanceServer,
   dbSaveShopConfig,
+  dbUpdateKasbonStatus,
   dbUpdateLeaveStatus,
   dbUpsertAdjustment,
   dbUpsertAttendance,
@@ -144,6 +147,25 @@ export default function App() {
           showLocalBrowserNotification(
             `${state.shopConfig.shopName} | Pengajuan ${req.type}`,
             `${empName}: ${req.reason}`
+          );
+        }
+      },
+      onKasbonEvent: (req) => {
+        setState((prev) => {
+          const exists = (prev.kasbonRequests || []).some((k) => k.id === req.id);
+          if (exists) return prev;
+          return {
+            ...prev,
+            kasbonRequests: [req, ...(prev.kasbonRequests || [])],
+          };
+        });
+        const emp = state.users.find((u) => u.id === req.userId);
+        const empName = emp?.name || 'Karyawan';
+        showToast(`Pengajuan kasbon ${formatRupiah(req.amount)} dari ${empName}`);
+        if (state.shopConfig.enableBrowserNotif) {
+          showLocalBrowserNotification(
+            `${state.shopConfig.shopName} | Pengajuan Kasbon`,
+            `${empName} mengajukan kasbon ${formatRupiah(req.amount)} (${req.reason})`
           );
         }
       },
@@ -407,6 +429,52 @@ export default function App() {
     }
   };
 
+  const handleSubmitKasbon = async ({ userId, monthKey, amount, reason }) => {
+    const newKasbon = {
+      id: `kasbon-${Date.now()}`,
+      userId,
+      monthKey,
+      amount: Math.max(0, Number(amount || 0)),
+      reason,
+      status: 'Menunggu',
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      kasbonRequests: [newKasbon, ...(prev.kasbonRequests || [])],
+    }));
+    try {
+      await dbInsertKasbon(newKasbon);
+      dispatchOwnerNotification(state.shopConfig, {
+        title: `${state.shopConfig.shopName} | Pengajuan Kasbon`,
+        message: `${activeUser.name} mengajukan kasbon ${formatRupiah(
+          newKasbon.amount
+        )} (potong gaji ${formatMonthID(monthKey)}): ${reason}`,
+      });
+    } catch (err) {
+      showToast(`Gagal sinkron kasbon ke server: ${err.message}`);
+    }
+  };
+
+  const handleUpdateKasbonStatus = async (id, status) => {
+    setState((prev) => ({
+      ...prev,
+      kasbonRequests: (prev.kasbonRequests || []).map((k) =>
+        k.id === id ? { ...k, status } : k
+      ),
+    }));
+    try {
+      await dbUpdateKasbonStatus(id, status);
+      showToast(
+        status === 'Disetujui'
+          ? 'Kasbon disetujui dan otomatis memotong gaji bulan terkait.'
+          : 'Pengajuan kasbon ditolak.'
+      );
+    } catch (err) {
+      showToast(`Gagal memperbarui status kasbon: ${err.message}`);
+    }
+  };
+
   const handleAddEmployee = async (payload) => {
     const empId = `emp-${Date.now()}`;
     const storedAvatar = payload.photoUrl
@@ -601,6 +669,7 @@ export default function App() {
       shopConfig: DEFAULT_SHOP_CONFIG,
       records: [],
       leaveRequests: [],
+      kasbonRequests: [],
       payrollAdjustments: {},
       payslips: [],
       activeUserId: activeUser.role === 'owner' ? 'owner-1' : 'emp-1',
@@ -619,7 +688,7 @@ export default function App() {
         { id: 'home', label: 'Absen', Icon: IconClock },
         { id: 'history', label: 'Riwayat', Icon: IconHistory },
         { id: 'payslip', label: 'Gaji', Icon: IconWallet },
-        { id: 'leave', label: 'Izin', Icon: IconLeave },
+        { id: 'leave', label: 'Ajukan', Icon: IconLeave },
       ];
 
   const isBrandedHome = activeTab === 'home';
@@ -733,7 +802,9 @@ export default function App() {
           <EmployeeLeave
             user={activeUser}
             leaveRequests={state.leaveRequests}
+            kasbonRequests={state.kasbonRequests || []}
             onSubmitLeave={handleSubmitLeave}
+            onSubmitKasbon={handleSubmitKasbon}
           />
         )}
 
@@ -742,9 +813,11 @@ export default function App() {
             users={state.users}
             records={state.records}
             leaveRequests={state.leaveRequests}
+            kasbonRequests={state.kasbonRequests || []}
             payrollAdjustments={state.payrollAdjustments}
             shopConfig={state.shopConfig}
             onUpdateLeaveStatus={handleUpdateLeaveStatus}
+            onUpdateKasbonStatus={handleUpdateKasbonStatus}
             onManualAttendance={handleManualAttendance}
             onDeleteAttendance={handleDeleteAttendance}
             onNavigateTab={(tab) => setActiveTab(tab)}
@@ -766,6 +839,7 @@ export default function App() {
             records={state.records}
             shopConfig={state.shopConfig}
             payrollAdjustments={state.payrollAdjustments}
+            kasbonRequests={state.kasbonRequests || []}
             payslips={state.payslips}
             onSaveAdjustment={handleSaveAdjustment}
             onPublishPayslip={handlePublishPayslip}

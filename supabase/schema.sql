@@ -75,6 +75,17 @@ create table if not exists public.leave_requests (
   created_at timestamptz not null default now()
 );
 
+-- 4b. Pengajuan Kasbon Karyawan (otomatis memotong gaji jika Disetujui)
+create table if not exists public.kasbon_requests (
+  id text primary key,
+  user_id text not null references public.employees(id) on delete cascade,
+  month_key text not null,
+  amount integer not null,
+  reason text not null,
+  status text not null default 'Menunggu',
+  created_at timestamptz not null default now()
+);
+
 -- 5. Penyesuaian Bonus, Kasbon & Lembur Manual per Bulan
 create table if not exists public.payroll_adjustments (
   adj_key text primary key,
@@ -104,6 +115,7 @@ create table if not exists public.payslips (
   overtime_total integer not null default 0,
   bonus integer not null default 0,
   bonus_note text default '',
+  kasbon_total integer not null default 0,
   deduction integer not null default 0,
   deduction_note text default '',
   net_salary integer not null default 0,
@@ -133,6 +145,7 @@ alter table public.shop_config enable row level security;
 alter table public.employees enable row level security;
 alter table public.attendance_records enable row level security;
 alter table public.leave_requests enable row level security;
+alter table public.kasbon_requests enable row level security;
 alter table public.payroll_adjustments enable row level security;
 alter table public.payslips enable row level security;
 
@@ -147,6 +160,9 @@ create policy "nara_all_attendance" on public.attendance_records for all using (
 
 drop policy if exists "nara_all_leaves" on public.leave_requests;
 create policy "nara_all_leaves" on public.leave_requests for all using (true) with check (true);
+
+drop policy if exists "nara_all_kasbon" on public.kasbon_requests;
+create policy "nara_all_kasbon" on public.kasbon_requests for all using (true) with check (true);
 
 drop policy if exists "nara_all_adjustments" on public.payroll_adjustments;
 create policy "nara_all_adjustments" on public.payroll_adjustments for all using (true) with check (true);
@@ -263,5 +279,11 @@ begin
     where pubname = 'supabase_realtime' and tablename = 'leave_requests'
   ) then
     alter publication supabase_realtime add table public.leave_requests;
+  end if;
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = 'kasbon_requests'
+  ) then
+    alter publication supabase_realtime add table public.kasbon_requests;
   end if;
 end $$;

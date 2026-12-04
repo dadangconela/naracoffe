@@ -110,6 +110,7 @@ export function loadAppState() {
         shopConfig: DEFAULT_SHOP_CONFIG,
         records: [],
         leaveRequests: [],
+        kasbonRequests: [],
         payrollAdjustments: {},
         payslips: [],
         activeUserId: 'emp-1',
@@ -129,6 +130,7 @@ export function loadAppState() {
       shopConfig,
       records: Array.isArray(parsed.records) ? parsed.records : [],
       leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
+      kasbonRequests: Array.isArray(parsed.kasbonRequests) ? parsed.kasbonRequests : [],
       payrollAdjustments:
         parsed.payrollAdjustments && typeof parsed.payrollAdjustments === 'object'
           ? parsed.payrollAdjustments
@@ -142,6 +144,7 @@ export function loadAppState() {
       shopConfig: DEFAULT_SHOP_CONFIG,
       records: [],
       leaveRequests: [],
+      kasbonRequests: [],
       payrollAdjustments: {},
       payslips: [],
       activeUserId: 'emp-1',

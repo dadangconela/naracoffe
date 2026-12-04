@@ -41,7 +41,13 @@ export function calculateOvertimeFullHours(record, user) {
   return Math.floor(extraMin / 60);
 }
 
-export function computeMonthlyPayroll(user, records, monthKey, adjustment = {}) {
+export function computeMonthlyPayroll(
+  user,
+  records,
+  monthKey,
+  adjustment = {},
+  kasbonRequests = []
+) {
   const monthRecords = records.filter(
     (r) => r.userId === user.id && r.dateKey.startsWith(monthKey)
   );
@@ -70,8 +76,19 @@ export function computeMonthlyPayroll(user, records, monthKey, adjustment = {}) 
   const bonus = Math.max(0, Number(adjustment.bonus || 0));
   const deduction = Math.max(0, Number(adjustment.deduction || 0));
 
+  const approvedKasbons = (kasbonRequests || []).filter(
+    (k) =>
+      k.userId === user.id &&
+      k.monthKey === monthKey &&
+      k.status === 'Disetujui'
+  );
+  const kasbonTotal = approvedKasbons.reduce(
+    (sum, k) => sum + Math.max(0, Number(k.amount || 0)),
+    0
+  );
+
   const grossSalary = baseSalary + transportTotal + overtimeTotal + bonus;
-  const netSalary = Math.max(0, grossSalary - deduction);
+  const netSalary = Math.max(0, grossSalary - kasbonTotal - deduction);
 
   return {
     userId: user.id,
@@ -91,6 +108,8 @@ export function computeMonthlyPayroll(user, records, monthKey, adjustment = {}) 
     overtimeTotal,
     bonus,
     bonusNote: adjustment.bonusNote || '',
+    kasbonTotal,
+    kasbonCount: approvedKasbons.length,
     deduction,
     deductionNote: adjustment.deductionNote || '',
     grossSalary,
@@ -114,9 +133,12 @@ export function buildWhatsAppPayslipText(slip, shopName = 'Nara Coffe') {
       `Bonus${slip.bonusNote ? ` (${slip.bonusNote})` : ''}: ${formatRupiah(slip.bonus)}`
     );
   }
+  if (slip.kasbonTotal > 0) {
+    lines.push(`Potongan Kasbon Disetujui: -${formatRupiah(slip.kasbonTotal)}`);
+  }
   if (slip.deduction > 0) {
     lines.push(
-      `Potongan / Kasbon${slip.deductionNote ? ` (${slip.deductionNote})` : ''}: -${formatRupiah(slip.deduction)}`
+      `Potongan Manual${slip.deductionNote ? ` (${slip.deductionNote})` : ''}: -${formatRupiah(slip.deduction)}`
     );
   }
 

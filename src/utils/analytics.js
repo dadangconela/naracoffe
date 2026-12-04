@@ -157,6 +157,7 @@ export function computeMonthlyPayrollBurn(
   users,
   records,
   payrollAdjustments = {},
+  kasbonRequests = [],
   monthKey = getMonthKey()
 ) {
   const employees = users.filter((u) => u.role === 'employee');
@@ -164,16 +165,18 @@ export function computeMonthlyPayrollBurn(
   let totalTransport = 0;
   let totalOvertime = 0;
   let totalBonus = 0;
+  let totalKasbon = 0;
   let totalDeduction = 0;
   let totalNet = 0;
 
   for (const emp of employees) {
     const adj = payrollAdjustments[`${emp.id}-${monthKey}`] || {};
-    const calc = computeMonthlyPayroll(emp, records, monthKey, adj);
+    const calc = computeMonthlyPayroll(emp, records, monthKey, adj, kasbonRequests);
     totalBase += calc.baseSalary;
     totalTransport += calc.transportTotal;
     totalOvertime += calc.overtimeTotal;
     totalBonus += calc.bonus;
+    totalKasbon += calc.kasbonTotal;
     totalDeduction += calc.deduction;
     totalNet += calc.netSalary;
   }
@@ -188,6 +191,7 @@ export function computeMonthlyPayrollBurn(
     totalTransport,
     totalOvertime,
     totalBonus,
+    totalKasbon,
     totalDeduction,
     totalNet,
     overtimeSharePct,

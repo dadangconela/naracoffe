@@ -172,22 +172,37 @@ export default function PayslipModal({
           </div>
 
           {/* Potongan / Kasbon (jika ada) */}
-          {slip.deduction > 0 && (
+          {(slip.kasbonTotal > 0 || slip.deduction > 0) && (
             <div className="ticket-divider pt-3 space-y-2 text-sm">
               <p className="text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
                 Potongan / Kasbon
               </p>
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-[var(--ink-primary)]">Potongan Manual</p>
-                  {slip.deductionNote && (
-                    <p className="text-xs text-[var(--ink-secondary)]">{slip.deductionNote}</p>
-                  )}
+              {slip.kasbonTotal > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[var(--ink-primary)]">Kasbon Disetujui</p>
+                    <p className="text-xs text-[var(--ink-secondary)]">
+                      Otomatis dari pengajuan kasbon
+                    </p>
+                  </div>
+                  <span className="font-semibold text-[var(--danger)] tabular-nums">
+                    -{formatRupiah(slip.kasbonTotal)}
+                  </span>
                 </div>
-                <span className="font-semibold text-[var(--danger)] tabular-nums">
-                  -{formatRupiah(slip.deduction)}
-                </span>
-              </div>
+              )}
+              {slip.deduction > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[var(--ink-primary)]">Potongan Manual</p>
+                    {slip.deductionNote && (
+                      <p className="text-xs text-[var(--ink-secondary)]">{slip.deductionNote}</p>
+                    )}
+                  </div>
+                  <span className="font-semibold text-[var(--danger)] tabular-nums">
+                    -{formatRupiah(slip.deduction)}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

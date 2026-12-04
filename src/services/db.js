@@ -136,6 +136,18 @@ function mapLeaveFromDb(row) {
   };
 }
 
+function mapKasbonFromDb(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    monthKey: row.month_key,
+    amount: row.amount ?? 0,
+    reason: row.reason || '',
+    status: row.status || 'Menunggu',
+    createdAt: row.created_at,
+  };
+}
+
 function mapPayslipFromDb(row) {
   return {
     id: row.id,
@@ -152,6 +164,7 @@ function mapPayslipFromDb(row) {
     overtimeTotal: row.overtime_total ?? 0,
     bonus: row.bonus ?? 0,
     bonusNote: row.bonus_note || '',
+    kasbonTotal: row.kasbon_total ?? 0,
     deduction: row.deduction ?? 0,
     deductionNote: row.deduction_note || '',
     netSalary: row.net_salary ?? 0,
@@ -162,11 +175,12 @@ function mapPayslipFromDb(row) {
 export async function fetchAllFromSupabase() {
   if (!isSupabaseConfigured || !supabase) return null;
 
-  const [shopRes, empRes, recRes, leaveRes, adjRes, slipRes] = await Promise.all([
+  const [shopRes, empRes, recRes, leaveRes, kasbonRes, adjRes, slipRes] = await Promise.all([
     supabase.from('shop_config').select('*').eq('id', 1).maybeSingle(),
     supabase.from('employees').select('*').order('created_at', { ascending: true }),
     supabase.from('attendance_records').select('*').order('clock_in_at', { ascending: false }),
     supabase.from('leave_requests').select('*').order('created_at', { ascending: false }),
+    supabase.from('kasbon_requests').select('*').order('created_at', { ascending: false }),
     supabase.from('payroll_adjustments').select('*'),
     supabase.from('payslips').select('*').order('published_at', { ascending: false }),
   ]);
@@ -204,6 +218,7 @@ export async function fetchAllFromSupabase() {
     users,
     records: (recRes.data || []).map(mapRecordFromDb),
     leaveRequests: (leaveRes.data || []).map(mapLeaveFromDb),
+    kasbonRequests: kasbonRes.error ? [] : (kasbonRes.data || []).map(mapKasbonFromDb),
     payrollAdjustments,
     payslips: (slipRes.data || []).map(mapPayslipFromDb),
   };
@@ -288,7 +303,11 @@ export async function dbRecordAttendanceServer({
   return data ? mapRecordFromDb(data) : null;
 }
 
-export function subscribeOwnerRealtime({ onAttendanceEvent, onLeaveEvent }) {
+export function subscribeOwnerRealtime({
+  onAttendanceEvent,
+  onLeaveEvent,
+  onKasbonEvent,
+}) {
   if (!isSupabaseConfigured || !supabase) return () => {};
   const channel = supabase
     .channel('nara-owner-live')
@@ -307,6 +326,15 @@ export function subscribeOwnerRealtime({ onAttendanceEvent, onLeaveEvent }) {
       (payload) => {
         if (payload.new && onLeaveEvent) {
           onLeaveEvent(mapLeaveFromDb(payload.new));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'kasbon_requests' },
+      (payload) => {
+        if (payload.new && onKasbonEvent) {
+          onKasbonEvent(mapKasbonFromDb(payload.new));
         }
       }
     )
@@ -349,6 +377,29 @@ export async function dbUpdateLeaveStatus(id, status) {
   if (error) throw new Error(error.message);
 }
 
+export async function dbInsertKasbon(req) {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { error } = await supabase.from('kasbon_requests').insert({
+    id: req.id,
+    user_id: req.userId,
+    month_key: req.monthKey,
+    amount: Number(req.amount || 0),
+    reason: req.reason,
+    status: req.status,
+    created_at: req.createdAt,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function dbUpdateKasbonStatus(id, status) {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { error } = await supabase
+    .from('kasbon_requests')
+    .update({ status })
+    .eq('id', id);
+  if (error) throw new Error(error.message);
+}
+
 export async function dbUpsertAdjustment(adjKey, userId, monthKey, adj) {
   if (!isSupabaseConfigured || !supabase) return;
   const { error } = await supabase.from('payroll_adjustments').upsert({
@@ -382,6 +433,7 @@ export async function dbUpsertPayslip(slip) {
     overtime_total: slip.overtimeTotal,
     bonus: slip.bonus,
     bonus_note: slip.bonusNote || '',
+    kasbon_total: slip.kasbonTotal || 0,
     deduction: slip.deduction,
     deduction_note: slip.deductionNote || '',
     net_salary: slip.netSalary,
