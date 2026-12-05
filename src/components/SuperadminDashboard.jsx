@@ -191,12 +191,11 @@ export default function SuperadminDashboard({
   const payrollBurn = computeMonthlyPayrollBurn(
     state.users,
     state.records,
-    state.shopConfig,
     state.payrollAdjustments,
-    currentMonthKey,
-    state.kasbonRequests || []
+    state.kasbonRequests || [],
+    currentMonthKey
   );
-  const trend7Days = computeLast7DaysTrend(state.users, state.records, todayKey);
+  const trend7Days = computeLast7DaysTrend(state.users, state.records);
   const disciplineList = computeDisciplineReport(state.users, state.records, currentMonthKey);
 
   const handleDownloadBackupJson = async () => {
@@ -661,12 +660,14 @@ export default function SuperadminDashboard({
                               {item.emp.name}
                             </span>
                             <span className="font-bold tabular-nums text-[var(--brand-green)]">
-                              {item.onTimePct}% Tepat Waktu
+                              {item.onTimeRate !== null
+                                ? `${item.onTimeRate}% Tepat Waktu`
+                                : 'Belum ada absen'}
                             </span>
                           </div>
                           <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-white)] border border-[var(--border-subtle)]">
                             <div
-                              style={{ width: `${item.onTimePct}%` }}
+                              style={{ width: `${item.onTimeRate ?? 0}%` }}
                               className="h-full bg-[var(--brand-green)]"
                             />
                           </div>
