@@ -131,7 +131,11 @@ Deno.serve(async (req) => {
               endpoint: sub.endpoint,
               keys: { p256dh: sub.p256dh, auth: sub.auth },
             },
-            payloadStr
+            payloadStr,
+            {
+              TTL: 86400,
+              urgency: 'high',
+            }
           );
           sent += 1;
         } catch (err: unknown) {

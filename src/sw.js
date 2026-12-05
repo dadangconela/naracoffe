@@ -31,6 +31,7 @@ self.addEventListener('push', (event) => {
       badge: '/logo.png',
       tag: payload.tag || 'nara-coffe-push',
       renotify: true,
+      vibrate: [200, 100, 200],
       data: { url: payload.url || '/' },
     })
   );
