@@ -55,6 +55,8 @@ Deno.serve(async (req) => {
     const title = String(body?.title || 'Nara Coffe').slice(0, 120);
     const message = String(body?.body || '').slice(0, 300);
     const tag = String(body?.tag || 'nara-coffe-push').slice(0, 64);
+    const rawUrl = String(body?.url || '/').trim();
+    const url = rawUrl.startsWith('/') && !rawUrl.startsWith('//') ? rawUrl.slice(0, 200) : '/';
 
     if (!token || !message) {
       return jsonResponse({ error: 'Token dan isi pesan wajib diisi.' }, 400);
@@ -127,7 +129,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ ok: true, sent: 0 });
     }
 
-    const payloadStr = JSON.stringify({ title, body: message, url: '/', tag });
+    const payloadStr = JSON.stringify({ title, body: message, url, tag });
     let sent = 0;
     const staleEndpoints: string[] = [];
     const failed: Array<{ statusCode?: number; message: string }> = [];

@@ -41,15 +41,22 @@ export async function requestBrowserNotificationPermission() {
   }
 }
 
-export function showLocalBrowserNotification(title, body) {
+export function showLocalBrowserNotification(title, body, { onClick } = {}) {
   if (!isBrowserNotificationSupported()) return false;
   if (Notification.permission !== 'granted') return false;
   try {
-    new Notification(title, {
+    const notif = new Notification(title, {
       body,
       icon: '/logo.png',
       badge: '/logo.png',
     });
+    if (typeof onClick === 'function') {
+      notif.onclick = () => {
+        window.focus();
+        onClick();
+        notif.close();
+      };
+    }
     return true;
   } catch {
     return false;

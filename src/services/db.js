@@ -762,7 +762,7 @@ export async function dbDeletePushSubscription(endpoint) {
   });
 }
 
-export async function dbSendWebPush({ target, targetUserId, title, body, tag }) {
+export async function dbSendWebPush({ target, targetUserId, title, body, tag, url }) {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, sent: 0, error: 'Supabase belum aktif.' };
   }
@@ -779,6 +779,7 @@ export async function dbSendWebPush({ target, targetUserId, title, body, tag }) 
         title,
         body,
         tag: tag || 'nara-coffe-push',
+        url: url || '/',
       },
     });
     if (error) {

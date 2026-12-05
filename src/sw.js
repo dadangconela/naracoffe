@@ -47,6 +47,7 @@ self.addEventListener('notificationclick', (event) => {
       .then((clientList) => {
         for (const client of clientList) {
           if ('focus' in client) {
+            client.postMessage({ type: 'NARA_NAVIGATE', url: targetUrl });
             return client.focus();
           }
         }

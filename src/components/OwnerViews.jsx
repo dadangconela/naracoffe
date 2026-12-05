@@ -46,6 +46,7 @@ export function OwnerToday({
   kasbonRequests = [],
   payrollAdjustments = {},
   shopConfig,
+  focusSection = null,
   onUpdateLeaveStatus,
   onUpdateKasbonStatus,
   onManualAttendance,
@@ -62,6 +63,19 @@ export function OwnerToday({
   const [kasbonAdjustAmount, setKasbonAdjustAmount] = useState('');
   const [kasbonOwnerNote, setKasbonOwnerNote] = useState('');
   const [kasbonAdjustError, setKasbonAdjustError] = useState('');
+
+  useEffect(() => {
+    if (!focusSection?.section) return;
+    setViewMode('daily');
+    setSelectedDateKey(getTodayKey());
+    const timer = setTimeout(() => {
+      const el = document.getElementById(`owner-section-${focusSection.section}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [focusSection]);
 
   useEffect(() => {
     if (!photoPreview) return;
@@ -305,7 +319,7 @@ export function OwnerToday({
             </section>
 
             {/* Daftar Karyawan Aktif pada Tanggal Terpilih */}
-            <section className="space-y-2.5">
+            <section id="owner-section-attendance" className="scroll-mt-20 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-[var(--ink-primary)]">
                   Tim Aktif ({activeEmployees.length} Karyawan)
@@ -516,7 +530,7 @@ export function OwnerToday({
 
             {/* Persetujuan Kasbon Tertunda */}
             {pendingKasbons.length > 0 && (
-              <section className="space-y-2.5">
+              <section id="owner-section-kasbon" className="scroll-mt-20 space-y-2.5">
                 <h2 className="text-sm font-bold text-[var(--ink-primary)]">
                   Pengajuan Kasbon ({pendingKasbons.length})
                 </h2>
@@ -667,7 +681,7 @@ export function OwnerToday({
 
             {/* Persetujuan Izin Tertunda */}
             {pendingLeaves.length > 0 && (
-              <section className="space-y-2.5">
+              <section id="owner-section-leave" className="scroll-mt-20 space-y-2.5">
                 <h2 className="text-sm font-bold text-[var(--ink-primary)]">
                   Menunggu Persetujuan ({pendingLeaves.length})
                 </h2>
@@ -1146,6 +1160,7 @@ export function OwnerSettings({
       title: `${shopConfig.shopName} | Tes Web Push`,
       body: 'Web Push PWA aktif! Notifikasi ini tetap masuk meski aplikasi ditutup.',
       tag: 'test-web-push',
+      url: '/?tab=settings',
     });
     if (pushRes?.sent > 0) {
       channels.push(`web-push (${pushRes.sent} perangkat)`);

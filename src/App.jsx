@@ -84,6 +84,7 @@ export default function App() {
     isDatabaseConnected ? EMPTY_CONNECTED_STATE : loadAppState()
   );
   const [activeTab, setActiveTab] = useState('home');
+  const [deepLinkTarget, setDeepLinkTarget] = useState(null); // { section, subtab, ts }
   const [attendanceMode, setAttendanceMode] = useState(null);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
   const [toast, setToast] = useState('');
@@ -141,7 +142,8 @@ export default function App() {
                   if (remote.shopConfig.enableBrowserNotif) {
                     showLocalBrowserNotification(
                       `${remote.shopConfig.shopName} | Absensi Baru`,
-                      `${empName} baru saja ${actionText}`
+                      `${empName} baru saja ${actionText}`,
+                      { onClick: () => applyNotificationRoute('/?tab=home&section=attendance') }
                     );
                   }
                 }
@@ -156,7 +158,8 @@ export default function App() {
                   if (remote.shopConfig.enableBrowserNotif) {
                     showLocalBrowserNotification(
                       `${remote.shopConfig.shopName} | Pengajuan ${req.type}`,
-                      `${empName}: ${req.reason}`
+                      `${empName}: ${req.reason}`,
+                      { onClick: () => applyNotificationRoute('/?tab=home&section=leave') }
                     );
                   }
                 }
@@ -171,7 +174,8 @@ export default function App() {
                   if (remote.shopConfig.enableBrowserNotif) {
                     showLocalBrowserNotification(
                       `${remote.shopConfig.shopName} | Pengajuan Kasbon`,
-                      `${empName} mengajukan kasbon ${formatRupiah(req.amount)} (${req.reason})`
+                      `${empName} mengajukan kasbon ${formatRupiah(req.amount)} (${req.reason})`,
+                      { onClick: () => applyNotificationRoute('/?tab=home&section=kasbon') }
                     );
                   }
                 }
@@ -183,7 +187,11 @@ export default function App() {
                 if (!prevSlipIds.has(slip.id)) {
                   const msg = `Slip gaji ${formatMonthID(slip.monthKey)} telah diterbitkan oleh Owner.`;
                   showToast(msg);
-                  showLocalBrowserNotification(`${remote.shopConfig.shopName} | Slip Gaji Terbit`, msg);
+                  showLocalBrowserNotification(
+                    `${remote.shopConfig.shopName} | Slip Gaji Terbit`,
+                    msg,
+                    { onClick: () => applyNotificationRoute('/?tab=payslip') }
+                  );
                 }
               }
 
@@ -193,7 +201,11 @@ export default function App() {
                 if (old && old.status !== req.status) {
                   const msg = `Pengajuan ${req.type} (${req.dateKey}) Anda: ${req.status}.`;
                   showToast(msg);
-                  showLocalBrowserNotification(`${remote.shopConfig.shopName} | Status Pengajuan`, msg);
+                  showLocalBrowserNotification(
+                    `${remote.shopConfig.shopName} | Status Pengajuan`,
+                    msg,
+                    { onClick: () => applyNotificationRoute('/?tab=leave&subtab=leave') }
+                  );
                 }
               }
 
@@ -210,7 +222,11 @@ export default function App() {
                     ? `Kasbon Anda disetujui sebesar ${formatRupiah(req.approvedAmount)} (dari pengajuan ${formatRupiah(req.amount)}).`
                     : `Pengajuan kasbon ${formatRupiah(req.amount)} Anda: ${req.status}.`;
                   showToast(msg);
-                  showLocalBrowserNotification(`${remote.shopConfig.shopName} | Status Kasbon`, msg);
+                  showLocalBrowserNotification(
+                    `${remote.shopConfig.shopName} | Status Kasbon`,
+                    msg,
+                    { onClick: () => applyNotificationRoute('/?tab=leave&subtab=kasbon') }
+                  );
                 }
               }
             }
@@ -242,6 +258,50 @@ export default function App() {
       if (!silent) setDbLoading(false);
     }
   };
+
+  const applyNotificationRoute = (rawUrl) => {
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      const tab = parsed.searchParams.get('tab');
+      const section = parsed.searchParams.get('section');
+      const subtab = parsed.searchParams.get('subtab');
+      const allowedTabs = new Set([
+        'home',
+        'history',
+        'payslip',
+        'leave',
+        'staff',
+        'payroll',
+        'settings',
+      ]);
+      if (tab && allowedTabs.has(tab)) {
+        setActiveTab(tab);
+      }
+      if (section || subtab) {
+        setDeepLinkTarget({ section: section || '', subtab: subtab || '', ts: Date.now() });
+      }
+      if (parsed.search) {
+        window.history.replaceState({}, '', '/');
+      }
+    } catch {
+      // Abaikan URL tidak valid
+    }
+  };
+
+  useEffect(() => {
+    if (window.location.search) {
+      applyNotificationRoute(window.location.href);
+    }
+    if (!('serviceWorker' in navigator)) return undefined;
+    const onSwMessage = (event) => {
+      if (event.data?.type === 'NARA_NAVIGATE' && event.data?.url) {
+        applyNotificationRoute(event.data.url);
+        syncFromSupabase({ silent: true });
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
 
   useEffect(() => {
     if (isDatabaseConnected && getSessionToken()) {
@@ -495,6 +555,7 @@ export default function App() {
           title: notifTitle,
           body: notifBody,
           tag: `att-${activeUser.id}-${mode}`,
+          url: '/?tab=home&section=attendance',
         });
         showToast(
           mode === 'in'
@@ -534,6 +595,7 @@ export default function App() {
         title: leaveTitle,
         body: leaveBody,
         tag: `leave-${newReq.id}`,
+        url: '/?tab=home&section=leave',
       });
     } catch (err) {
       showToast(`Gagal sinkron izin ke server: ${err.message}`);
@@ -557,6 +619,7 @@ export default function App() {
           title: `${state.shopConfig.shopName} | Status ${targetLeave.type}`,
           body: `Pengajuan ${targetLeave.type} (${targetLeave.dateKey}) Anda: ${status}.`,
           tag: `leave-status-${id}`,
+          url: '/?tab=leave&subtab=leave',
         });
       }
       showToast(`Pengajuan izin ditandai: ${status}.`);
@@ -594,6 +657,7 @@ export default function App() {
         title: kasbonTitle,
         body: kasbonBody,
         tag: `kasbon-${newKasbon.id}`,
+        url: '/?tab=home&section=kasbon',
       });
     } catch (err) {
       showToast(`Gagal sinkron kasbon ke server: ${err.message}`);
@@ -647,6 +711,7 @@ export default function App() {
           title: `${state.shopConfig.shopName} | Status Kasbon`,
           body: bodyText,
           tag: `kasbon-status-${id}`,
+          url: '/?tab=leave&subtab=kasbon',
         });
       }
       showToast(
@@ -784,6 +849,7 @@ export default function App() {
           publishedSlip.netSalary
         )} sudah tersedia.`,
         tag: `payslip-${slipId}`,
+        url: '/?tab=payslip',
       });
       showToast(`Slip gaji ${calc.employeeName} berhasil diterbitkan.`);
     } catch (err) {
@@ -999,6 +1065,7 @@ export default function App() {
             user={activeUser}
             leaveRequests={state.leaveRequests}
             kasbonRequests={state.kasbonRequests || []}
+            focusSubTab={deepLinkTarget}
             onSubmitLeave={handleSubmitLeave}
             onSubmitKasbon={handleSubmitKasbon}
           />
@@ -1012,6 +1079,7 @@ export default function App() {
             kasbonRequests={state.kasbonRequests || []}
             payrollAdjustments={state.payrollAdjustments}
             shopConfig={state.shopConfig}
+            focusSection={deepLinkTarget}
             onUpdateLeaveStatus={handleUpdateLeaveStatus}
             onUpdateKasbonStatus={handleUpdateKasbonStatus}
             onManualAttendance={handleManualAttendance}

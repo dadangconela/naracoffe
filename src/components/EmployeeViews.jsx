@@ -854,10 +854,19 @@ export function EmployeeLeave({
   user,
   leaveRequests,
   kasbonRequests = [],
+  focusSubTab = null,
   onSubmitLeave,
   onSubmitKasbon,
 }) {
-  const [subTab, setSubTab] = useState('leave'); // 'leave' | 'kasbon'
+  const [subTab, setSubTab] = useState(() =>
+    focusSubTab?.subtab === 'kasbon' ? 'kasbon' : 'leave'
+  ); // 'leave' | 'kasbon'
+
+  useEffect(() => {
+    if (focusSubTab?.subtab === 'kasbon' || focusSubTab?.subtab === 'leave') {
+      setSubTab(focusSubTab.subtab);
+    }
+  }, [focusSubTab]);
   const [type, setType] = useState('Izin');
   const [dateKey, setDateKey] = useState(() => getTodayKey());
   const [reason, setReason] = useState('');
