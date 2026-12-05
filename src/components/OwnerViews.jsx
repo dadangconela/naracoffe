@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   calculateDurationMinutes,
+  exportRecapCSV,
   formatDateID,
   formatDuration,
   formatLongDateID,
@@ -19,7 +20,7 @@ import {
   unsubscribeDeviceFromWebPush,
 } from '../utils/webPush';
 import { dbSendWebPush } from '../services/db';
-import { formatMonthID, formatRupiah } from '../utils/payroll';
+import { formatMonthID, formatRupiah, getMonthKey } from '../utils/payroll';
 import {
   computeDisciplineReport,
   computeLast7DaysTrend,
@@ -54,7 +55,10 @@ export function OwnerToday({
   onNavigateTab,
 }) {
   const todayKey = getTodayKey();
-  const [viewMode, setViewMode] = useState('daily'); // 'daily' | 'analytics'
+  const [viewMode, setViewMode] = useState('daily'); // 'daily' | 'recap' | 'analytics'
+  const [recapMonth, setRecapMonth] = useState(() => getMonthKey());
+  const [recapEmployeeId, setRecapEmployeeId] = useState('all');
+  const [recapCategory, setRecapCategory] = useState('attendance'); // 'attendance' | 'kasbon' | 'leave'
   const [selectedDateKey, setSelectedDateKey] = useState(() => todayKey);
   const [selectedChartDay, setSelectedChartDay] = useState(() => todayKey);
   const [photoPreview, setPhotoPreview] = useState(null);
@@ -241,35 +245,47 @@ export function OwnerToday({
           </section>
         )}
 
-        {/* Switcher Mode Dashboard: Harian & Koreksi vs Analisis & Biaya */}
+        {/* Switcher Mode Dashboard: Harian | Rekap | Analisis */}
         <div
           role="group"
           aria-label="Tampilan Dashboard Owner"
-          className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
+          className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
         >
           <button
             type="button"
             aria-pressed={viewMode === 'daily'}
             onClick={() => setViewMode('daily')}
-            className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+            className={`press-feedback min-h-11 rounded-xl px-2 py-2 text-xs font-bold ${
               viewMode === 'daily'
                 ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
             }`}
           >
-            Harian & Koreksi
+            Harian
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === 'recap'}
+            onClick={() => setViewMode('recap')}
+            className={`press-feedback min-h-11 rounded-xl px-2 py-2 text-xs font-bold ${
+              viewMode === 'recap'
+                ? 'bg-[var(--ink-primary)] text-white shadow-sm'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+            }`}
+          >
+            Rekap
           </button>
           <button
             type="button"
             aria-pressed={viewMode === 'analytics'}
             onClick={() => setViewMode('analytics')}
-            className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+            className={`press-feedback min-h-11 rounded-xl px-2 py-2 text-xs font-bold ${
               viewMode === 'analytics'
                 ? 'bg-[var(--brand-green)] text-white shadow-sm'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
             }`}
           >
-            Analisis & Biaya
+            Analisis
           </button>
         </div>
 
@@ -724,6 +740,457 @@ export function OwnerToday({
               </section>
             )}
           </>
+        ) : viewMode === 'recap' ? (
+          /* MODE REKAP: Kehadiran, Kasbon, dan Izin/Sakit/Shift */
+          (() => {
+            const allEmployees = users.filter((u) => u.role === 'employee');
+            const matchesEmp = (uid) =>
+              recapEmployeeId === 'all' || uid === recapEmployeeId;
+
+            const filteredAttendance = records
+              .filter(
+                (r) =>
+                  (!recapMonth || String(r.dateKey || '').startsWith(recapMonth)) &&
+                  matchesEmp(r.userId)
+              )
+              .sort((a, b) => String(b.dateKey).localeCompare(String(a.dateKey)));
+
+            const filteredKasbons = kasbonRequests
+              .filter(
+                (k) =>
+                  (!recapMonth || k.monthKey === recapMonth) && matchesEmp(k.userId)
+              )
+              .sort((a, b) =>
+                String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+              );
+
+            const filteredLeaves = leaveRequests
+              .filter(
+                (l) =>
+                  (!recapMonth || String(l.dateKey || '').startsWith(recapMonth)) &&
+                  matchesEmp(l.userId)
+              )
+              .sort((a, b) =>
+                String(b.dateKey || '').localeCompare(String(a.dateKey || ''))
+              );
+
+            const lateCount = filteredAttendance.filter((r) => (r.lateMinutes || 0) > 0).length;
+            const approvedKasbonSum = filteredKasbons
+              .filter((k) => k.status === 'Disetujui')
+              .reduce(
+                (sum, k) =>
+                  sum +
+                  Math.max(
+                    0,
+                    Number(
+                      k.approvedAmount !== null && k.approvedAmount !== undefined
+                        ? k.approvedAmount
+                        : k.amount || 0
+                    )
+                  ),
+                0
+              );
+            const approvedLeaveCount = filteredLeaves.filter(
+              (l) => l.status === 'Disetujui'
+            ).length;
+
+            return (
+              <div className="space-y-4">
+                {/* Filter Bulan, Karyawan & Kategori */}
+                <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="min-w-0 space-y-1">
+                      <label
+                        htmlFor="recap-month"
+                        className="block text-[11px] font-semibold text-[var(--ink-secondary)]"
+                      >
+                        Bulan
+                      </label>
+                      <input
+                        id="recap-month"
+                        type="month"
+                        value={recapMonth}
+                        onChange={(e) => setRecapMonth(e.target.value)}
+                        className="w-full min-w-0 min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-xs font-semibold tabular-nums text-[var(--ink-primary)]"
+                      />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <label
+                        htmlFor="recap-employee"
+                        className="block text-[11px] font-semibold text-[var(--ink-secondary)]"
+                      >
+                        Karyawan
+                      </label>
+                      <select
+                        id="recap-employee"
+                        value={recapEmployeeId}
+                        onChange={(e) => setRecapEmployeeId(e.target.value)}
+                        className="w-full min-w-0 min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+                      >
+                        <option value="all">Semua ({allEmployees.length})</option>
+                        {allEmployees.map((emp) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.name}
+                            {emp.isActive === false ? ' (Nonaktif)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Kategori Rekap"
+                    className="grid grid-cols-3 gap-1.5 rounded-xl bg-[var(--bg-cream)] p-1 border border-[var(--border-subtle)]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={recapCategory === 'attendance'}
+                      onClick={() => setRecapCategory('attendance')}
+                      className={`press-feedback min-h-11 rounded-lg px-2 py-1.5 text-xs font-bold tabular-nums ${
+                        recapCategory === 'attendance'
+                          ? 'bg-[var(--brand-green)] text-white shadow-sm'
+                          : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      Hadir ({filteredAttendance.length})
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={recapCategory === 'kasbon'}
+                      onClick={() => setRecapCategory('kasbon')}
+                      className={`press-feedback min-h-11 rounded-lg px-2 py-1.5 text-xs font-bold tabular-nums ${
+                        recapCategory === 'kasbon'
+                          ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
+                          : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      Kasbon ({filteredKasbons.length})
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={recapCategory === 'leave'}
+                      onClick={() => setRecapCategory('leave')}
+                      className={`press-feedback min-h-11 rounded-lg px-2 py-1.5 text-xs font-bold tabular-nums ${
+                        recapCategory === 'leave'
+                          ? 'bg-[var(--ink-primary)] text-white shadow-sm'
+                          : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      Izin ({filteredLeaves.length})
+                    </button>
+                  </div>
+                </section>
+
+                {/* KATEGORI 1: REKAP KEHADIRAN */}
+                {recapCategory === 'attendance' && (
+                  <section className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] px-4 py-3">
+                      <div className="text-xs tabular-nums">
+                        <p className="font-bold text-[var(--ink-primary)]">
+                          {filteredAttendance.length} Catatan Hadir
+                        </p>
+                        <p className="text-[11px] text-[var(--ink-secondary)]">
+                          {lateCount > 0
+                            ? `${lateCount} kali terlambat di ${formatMonthID(recapMonth)}`
+                            : `Semua tepat waktu di ${formatMonthID(recapMonth)}`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={filteredAttendance.length === 0}
+                        onClick={() => exportRecapCSV(users, filteredAttendance)}
+                        className="press-feedback min-h-11 shrink-0 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3.5 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)] disabled:opacity-45"
+                      >
+                        Export CSV
+                      </button>
+                    </div>
+
+                    {filteredAttendance.length === 0 ? (
+                      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-6 text-center">
+                        <p className="text-xs text-[var(--ink-secondary)]">
+                          Belum ada riwayat kehadiran pada bulan dan karyawan yang dipilih.
+                        </p>
+                      </div>
+                    ) : (
+                      <ul className="space-y-2.5">
+                        {filteredAttendance.map((rec) => {
+                          const emp = users.find((u) => u.id === rec.userId);
+                          const dur = calculateDurationMinutes(
+                            rec.clockInAt,
+                            rec.clockOutAt
+                          );
+                          return (
+                            <li
+                              key={rec.id}
+                              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-2.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm font-bold text-[var(--ink-primary)] truncate">
+                                    {emp?.name || 'Karyawan'}
+                                  </p>
+                                  <p className="text-xs text-[var(--ink-secondary)]">
+                                    {formatDateID(rec.dateKey)}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`rounded-lg px-2 py-0.5 text-[11px] font-bold shrink-0 ${
+                                    rec.lateMinutes > 0
+                                      ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                                      : 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                                  }`}
+                                >
+                                  {rec.lateMinutes > 0
+                                    ? `Telat ${rec.lateMinutes} mnt`
+                                    : 'Tepat Waktu'}
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-cream)] p-2.5 text-[11px] tabular-nums">
+                                <div className="min-w-0">
+                                  <p className="text-[var(--ink-secondary)]">Masuk</p>
+                                  <p className="font-bold text-[var(--ink-primary)]">
+                                    {formatTimeID(rec.clockInAt)}
+                                  </p>
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-[var(--ink-secondary)]">Pulang</p>
+                                  <p className="font-bold text-[var(--ink-primary)]">
+                                    {formatTimeID(rec.clockOutAt)}
+                                  </p>
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-[var(--ink-secondary)]">Durasi</p>
+                                  <p className="font-bold text-[var(--ink-primary)]">
+                                    {dur !== null ? formatDuration(dur) : '-'}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {rec.gpsFlag && (
+                                <p className="rounded-lg bg-[var(--danger-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--danger)]">
+                                  {rec.gpsFlag}
+                                </p>
+                              )}
+
+                              <div className="flex items-center justify-between gap-2 pt-0.5">
+                                <div className="flex items-center gap-2">
+                                  {rec.clockInPhoto && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPhotoPreview({
+                                          url: rec.clockInPhoto,
+                                          title: `${emp?.name || 'Karyawan'} - Masuk (${formatDateID(rec.dateKey)})`,
+                                        })
+                                      }
+                                      className="press-feedback h-11 w-11 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]"
+                                      aria-label="Lihat foto absen masuk"
+                                    >
+                                      <img
+                                        src={rec.clockInPhoto}
+                                        alt="Selfie masuk"
+                                        width="44"
+                                        height="44"
+                                        className="h-full w-full object-cover"
+                                      />
+                                    </button>
+                                  )}
+                                  {rec.clockOutPhoto && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPhotoPreview({
+                                          url: rec.clockOutPhoto,
+                                          title: `${emp?.name || 'Karyawan'} - Pulang (${formatDateID(rec.dateKey)})`,
+                                        })
+                                      }
+                                      className="press-feedback h-11 w-11 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]"
+                                      aria-label="Lihat foto absen pulang"
+                                    >
+                                      <img
+                                        src={rec.clockOutPhoto}
+                                        alt="Selfie pulang"
+                                        width="44"
+                                        height="44"
+                                        className="h-full w-full object-cover"
+                                      />
+                                    </button>
+                                  )}
+                                </div>
+                                {emp && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setManualTarget({
+                                        emp,
+                                        dateKey: rec.dateKey,
+                                        rec,
+                                      })
+                                    }
+                                    className="press-feedback min-h-11 inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                                  >
+                                    <IconEdit className="w-3.5 h-3.5" />
+                                    Koreksi
+                                  </button>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </section>
+                )}
+
+                {/* KATEGORI 2: REKAP KASBON */}
+                {recapCategory === 'kasbon' && (
+                  <section className="space-y-2.5">
+                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] px-4 py-3 flex items-center justify-between gap-2 tabular-nums">
+                      <div>
+                        <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                          Total Kasbon Disetujui ({formatMonthID(recapMonth)})
+                        </p>
+                        <p className="font-display text-lg font-bold text-[var(--accent-coffee)]">
+                          {formatRupiah(approvedKasbonSum)}
+                        </p>
+                      </div>
+                      <span className="rounded-lg bg-[var(--bg-cream)] px-2.5 py-1 text-xs font-bold text-[var(--ink-primary)]">
+                        {filteredKasbons.length} Pengajuan
+                      </span>
+                    </div>
+
+                    {filteredKasbons.length === 0 ? (
+                      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-6 text-center">
+                        <p className="text-xs text-[var(--ink-secondary)]">
+                          Belum ada riwayat kasbon pada bulan dan karyawan yang dipilih.
+                        </p>
+                      </div>
+                    ) : (
+                      <ul className="space-y-2.5">
+                        {filteredKasbons.map((k) => {
+                          const emp = users.find((u) => u.id === k.userId);
+                          const isAdjusted =
+                            k.status === 'Disetujui' &&
+                            k.approvedAmount !== null &&
+                            k.approvedAmount !== undefined &&
+                            k.approvedAmount !== k.amount;
+                          const shownAmount = isAdjusted ? k.approvedAmount : k.amount;
+                          return (
+                            <li
+                              key={k.id}
+                              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm font-bold text-[var(--ink-primary)] truncate">
+                                    {emp?.name || 'Karyawan'}
+                                  </p>
+                                  <p className="font-display text-base font-bold text-[var(--accent-coffee)] tabular-nums">
+                                    {formatRupiah(shownAmount)}
+                                  </p>
+                                  {isAdjusted && (
+                                    <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                                      Diajukan:{' '}
+                                      <span className="line-through">
+                                        {formatRupiah(k.amount)}
+                                      </span>
+                                    </p>
+                                  )}
+                                </div>
+                                <span
+                                  className={`rounded-lg px-2 py-0.5 text-xs font-semibold shrink-0 ${
+                                    k.status === 'Disetujui'
+                                      ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                                      : k.status === 'Ditolak'
+                                      ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                                      : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                                  }`}
+                                >
+                                  {k.status}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[var(--ink-secondary)]">
+                                Potong gaji {formatMonthID(k.monthKey)} | {k.reason}
+                              </p>
+                              {k.ownerNote && (
+                                <p className="rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs text-[var(--ink-primary)]">
+                                  <strong className="font-semibold">Catatan Owner:</strong>{' '}
+                                  {k.ownerNote}
+                                </p>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </section>
+                )}
+
+                {/* KATEGORI 3: REKAP IZIN / SAKIT / TUKAR SHIFT */}
+                {recapCategory === 'leave' && (
+                  <section className="space-y-2.5">
+                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] px-4 py-3 flex items-center justify-between gap-2 text-xs tabular-nums">
+                      <div>
+                        <p className="font-bold text-[var(--ink-primary)]">
+                          {filteredLeaves.length} Pengajuan Izin / Sakit / Shift
+                        </p>
+                        <p className="text-[11px] text-[var(--ink-secondary)]">
+                          {approvedLeaveCount} disetujui di {formatMonthID(recapMonth)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {filteredLeaves.length === 0 ? (
+                      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-6 text-center">
+                        <p className="text-xs text-[var(--ink-secondary)]">
+                          Belum ada riwayat izin, sakit, atau tukar shift pada filter ini.
+                        </p>
+                      </div>
+                    ) : (
+                      <ul className="space-y-2.5">
+                        {filteredLeaves.map((req) => {
+                          const emp = users.find((u) => u.id === req.userId);
+                          return (
+                            <li
+                              key={req.id}
+                              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm font-bold text-[var(--ink-primary)] truncate">
+                                    {emp?.name || 'Karyawan'} | {req.type}
+                                  </p>
+                                  <p className="text-xs text-[var(--ink-secondary)]">
+                                    {formatDateID(req.dateKey)}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`rounded-lg px-2 py-0.5 text-xs font-semibold shrink-0 ${
+                                    req.status === 'Disetujui'
+                                      ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                                      : req.status === 'Ditolak'
+                                      ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                                      : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                                  }`}
+                                >
+                                  {req.status}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[var(--ink-secondary)]">
+                                {req.reason}
+                              </p>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </section>
+                )}
+              </div>
+            );
+          })()
         ) : (
           /* MODE ANALISIS & BIAYA */
           <div className="space-y-4">
