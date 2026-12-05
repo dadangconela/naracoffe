@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   buildWhatsAppPayslipText,
   formatMonthID,
@@ -6,6 +6,7 @@ import {
 } from '../utils/payroll';
 import { printPayslipA5Landscape } from '../utils/printPayslip';
 import { IconCheck, IconClose, IconCopy, IconPrint } from './Icons';
+import { Modal } from './Modal';
 
 function normalizeIndoPhone(raw) {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -22,14 +23,6 @@ export default function PayslipModal({
   onClose,
 }) {
   const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   const waText = buildWhatsAppPayslipText(slip, shopName);
   const waDigits = normalizeIndoPhone(employeePhone);
@@ -48,27 +41,26 @@ export default function PayslipModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#231A14]/65"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="payslip-modal-title"
+    <Modal
+      open
+      onClose={onClose}
+      titleId="payslip-modal-title"
+      panelClassName="max-h-[94dvh]"
     >
-      <div className="sheet-enter w-full max-w-md max-h-[94dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--surface-white)] border border-[var(--border-subtle)] shadow-xl safe-bottom">
-        {/* Header Modal (tidak ikut tercetak) */}
-        <div className="no-print sticky top-0 z-10 flex items-center justify-between px-5 py-4 bg-[var(--surface-white)] border-b border-[var(--border-subtle)]">
-          <h2 id="payslip-modal-title" className="text-base font-bold text-[var(--ink-primary)]">
-            Slip Gaji Karyawan
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup slip gaji"
-            className="press-feedback flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--ink-primary)]"
-          >
-            <IconClose className="w-5 h-5" />
-          </button>
-        </div>
+      {/* Header Modal (tidak ikut tercetak) */}
+      <div className="no-print sticky top-0 z-10 flex items-center justify-between px-5 py-4 bg-[var(--surface-white)] border-b border-[var(--border-subtle)]">
+        <h2 id="payslip-modal-title" className="text-base font-bold text-[var(--ink-primary)]">
+          Slip Gaji Karyawan
+        </h2>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Tutup slip gaji"
+          className="press-feedback flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--ink-primary)]"
+        >
+          <IconClose className="w-5 h-5" />
+        </button>
+      </div>
 
         {/* Area Dokumen Slip Gaji (tercetak rapi saat Simpan PDF / Print) */}
         <div className="print-payslip-area p-5 space-y-4">
@@ -255,7 +247,6 @@ export default function PayslipModal({
             Kirim Ringkasan ke WhatsApp
           </a>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

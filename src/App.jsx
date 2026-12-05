@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   calculateLateMinutes,
   DEFAULT_SHOP_CONFIG,
@@ -88,7 +88,8 @@ export default function App() {
   const [deepLinkTarget, setDeepLinkTarget] = useState(null); // { section, subtab, ts }
   const [attendanceMode, setAttendanceMode] = useState(null);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
 
   const [hasSession, setHasSession] = useState(() =>
     isDatabaseConnected ? Boolean(getSessionToken()) : false
@@ -342,10 +343,33 @@ export default function App() {
     };
   }, [loggedInUserId]);
 
-  const showToast = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(''), 3200);
+  const showToast = (msg, explicitTone) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    if (!msg) {
+      setToast(null);
+      return;
+    }
+    const text = typeof msg === 'string' ? msg : msg.text || '';
+    const tone =
+      explicitTone ||
+      (typeof msg === 'object' && msg.tone) ||
+      (/^(gagal|error|tidak )/i.test(text) ? 'error' : 'info');
+    setToast({ text, tone });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3600);
   };
+
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
 
   const handleLogin = async (username, password) => {
     const result = await dbLogin(username, password);
@@ -963,6 +987,7 @@ export default function App() {
         state={state}
         toast={toast}
         onShowToast={showToast}
+        onDismissToast={() => showToast('')}
         onSyncAll={syncFromSupabase}
         onLogout={handleLogout}
         onSaveShopConfig={handleSaveShopConfig}
@@ -1049,14 +1074,26 @@ export default function App() {
       </header>
 
       {/* Toast Feedback */}
-      {toast && (
+      {toast?.text && (
         <div
-          role="status"
-          aria-live="polite"
+          role={toast.tone === 'error' ? 'alert' : 'status'}
+          aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
           style={{ top: 'calc(4.5rem + env(safe-area-inset-top))' }}
-          className="fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[416px] rounded-xl bg-[var(--ink-primary)] px-4 py-3 text-xs font-semibold text-white shadow-lg"
+          className={`fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[416px] flex items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs font-semibold shadow-lg ${
+            toast.tone === 'error'
+              ? 'border border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--danger)]'
+              : 'bg-[var(--ink-primary)] text-white'
+          }`}
         >
-          {toast}
+          <span>{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => showToast('')}
+            aria-label="Tutup notifikasi"
+            className="shrink-0 rounded-lg p-1 opacity-80 hover:opacity-100"
+          >
+            &times;
+          </button>
         </div>
       )}
 

@@ -65,6 +65,17 @@
     outline: 2px solid var(--brand-green);
     outline-offset: 2px;
   }
+
+  ::selection {
+    background-color: var(--brand-green-tint);
+    color: var(--ink-primary);
+  }
+
+  input,
+  textarea,
+  select {
+    caret-color: var(--brand-green);
+  }
 }
 
 .font-display {

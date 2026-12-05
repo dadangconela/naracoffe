@@ -223,6 +223,22 @@ export function formatDuration(minutes) {
   return `${h} jam ${m} mnt`;
 }
 
+function downloadCSV(filename, header, rows) {
+  const csvContent = [header, ...rows]
+    .map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export function exportRecapCSV(users, records) {
   const header = ['Tanggal', 'Nama', 'Jam Masuk', 'Jarak Masuk (m)', 'Jam Pulang', 'Jarak Pulang (m)', 'Durasi (menit)', 'Status'];
   const userMap = Object.fromEntries(users.map((u) => [u.id, u.name]));
@@ -241,17 +257,94 @@ export function exportRecapCSV(users, records) {
     ];
   });
 
-  const csvContent = [header, ...rows]
-    .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-    .join('\n');
+  downloadCSV(`rekap-absensi-nara-coffe-${getTodayKey()}.csv`, header, rows);
+}
 
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `rekap-absensi-nara-coffe-${getTodayKey()}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+export function exportPayrollCSV(payrollList, monthKey) {
+  const header = [
+    'Nama',
+    'Jabatan',
+    'Status Karyawan',
+    'Hadir (hr)',
+    'Lembur (jam)',
+    'Gaji Pokok',
+    'Transport',
+    'Lembur (Rp)',
+    'Bonus',
+    'Kasbon Disetujui',
+    'Potongan Manual',
+    'Total Diterima',
+    'Status Slip',
+  ];
+  const rows = payrollList.map(({ emp, calc, published }) => [
+    emp.name,
+    emp.position || 'Barista',
+    emp.isActive === false ? 'Nonaktif' : 'Aktif',
+    calc.presentDays,
+    calc.overtimeHours,
+    calc.baseSalary,
+    calc.transportTotal,
+    calc.overtimeTotal,
+    calc.bonus,
+    calc.kasbonTotal,
+    calc.deduction,
+    calc.netSalary,
+    published ? 'Terbit' : 'Draft',
+  ]);
+
+  downloadCSV(`rekap-gaji-nara-coffe-${monthKey || getTodayKey()}.csv`, header, rows);
+}
+
+export function exportKasbonCSV(users, kasbonList, monthKey) {
+  const userMap = Object.fromEntries(users.map((u) => [u.id, u.name]));
+  const header = [
+    'Tanggal Ajuan',
+    'Nama',
+    'Bulan Potong',
+    'Diajukan (Rp)',
+    'Disetujui (Rp)',
+    'Alasan',
+    'Catatan Owner',
+    'Status',
+  ];
+  const rows = kasbonList.map((k) => [
+    k.createdAt ? k.createdAt.slice(0, 10) : '-',
+    userMap[k.userId] || k.userId,
+    k.monthKey,
+    k.amount,
+    k.status === 'Disetujui' ? (k.approvedAmount ?? k.amount) : 0,
+    k.reason,
+    k.ownerNote || '-',
+    k.status,
+  ]);
+
+  downloadCSV(`rekap-kasbon-nara-coffe-${monthKey || getTodayKey()}.csv`, header, rows);
+}
+
+export function exportLeaveCSV(users, leaveList, monthKey) {
+  const userMap = Object.fromEntries(users.map((u) => [u.id, u.name]));
+  const header = ['Tanggal', 'Nama', 'Jenis', 'Alasan', 'Status'];
+  const rows = leaveList.map((l) => [
+    l.dateKey,
+    userMap[l.userId] || l.userId,
+    l.type,
+    l.reason,
+    l.status,
+  ]);
+
+  downloadCSV(`rekap-izin-nara-coffe-${monthKey || getTodayKey()}.csv`, header, rows);
+}
+
+export function exportAuditLogCSV(logs, labelMap = {}) {
+  const header = ['Waktu', 'Pelaku', 'Role', 'Aksi', 'Kode Aksi', 'Detail'];
+  const rows = logs.map((log) => [
+    log.createdAt || '-',
+    log.actorName || '-',
+    log.actorRole || '-',
+    labelMap[log.action]?.label || log.action,
+    log.action,
+    log.detail || '-',
+  ]);
+
+  downloadCSV(`audit-log-nara-coffe-${getTodayKey()}.csv`, header, rows);
 }
