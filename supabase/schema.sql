@@ -188,6 +188,11 @@ on conflict (id) do nothing;
 revoke all on all tables in schema public from anon, authenticated;
 alter default privileges in schema public revoke all on tables from anon, authenticated;
 
+-- Pastikan service_role (Edge Functions seperti send-push) tetap memiliki akses penuh
+grant usage on schema public to service_role;
+grant all on all tables in schema public to service_role;
+alter default privileges in schema public grant all on tables to service_role;
+
 alter table public.shop_config enable row level security;
 alter table public.employees enable row level security;
 alter table public.auth_sessions enable row level security;
