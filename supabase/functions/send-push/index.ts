@@ -121,6 +121,7 @@ Deno.serve(async (req) => {
     const payloadStr = JSON.stringify({ title, body: message, url: '/', tag });
     let sent = 0;
     const staleEndpoints: string[] = [];
+    const failed: Array<{ statusCode?: number; message: string }> = [];
 
     await Promise.all(
       subs.map(async (sub) => {
@@ -134,7 +135,11 @@ Deno.serve(async (req) => {
           );
           sent += 1;
         } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode;
+          const e = err as { statusCode?: number; body?: string; message?: string };
+          const statusCode = e?.statusCode;
+          const detail = String(e?.body || e?.message || err || 'Unknown push error').slice(0, 200);
+          console.error('[send-push] delivery failed:', statusCode, detail);
+          failed.push({ statusCode, message: detail });
           if (statusCode === 404 || statusCode === 410) {
             staleEndpoints.push(sub.endpoint);
           }
@@ -146,7 +151,13 @@ Deno.serve(async (req) => {
       await admin.from('push_subscriptions').delete().in('endpoint', staleEndpoints);
     }
 
-    return jsonResponse({ ok: true, sent, cleaned: staleEndpoints.length });
+    return jsonResponse({
+      ok: true,
+      sent,
+      totalSubs: subs.length,
+      cleaned: staleEndpoints.length,
+      failed,
+    });
   } catch (err: unknown) {
     return jsonResponse(
       { error: (err as Error)?.message || 'Gagal mengirim Web Push.' },

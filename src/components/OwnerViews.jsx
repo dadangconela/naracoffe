@@ -1032,13 +1032,24 @@ export function OwnerSettings({
       tag: 'test-web-push',
     });
     if (pushRes?.sent > 0) {
-      channels.push('web-push');
+      channels.push(`web-push (${pushRes.sent} perangkat)`);
     }
     setNotifTesting(false);
+    const firstFail = Array.isArray(pushRes?.failed) && pushRes.failed[0];
+    const pushNote =
+      pushRes?.error
+        ? ` | Info Web Push: ${pushRes.error}`
+        : firstFail
+        ? ` | Web Push gagal (${firstFail.statusCode || 'err'}): ${firstFail.message}`
+        : pushRes?.ok && pushRes.sent === 0
+        ? ' | Info Web Push: belum ada perangkat Owner terdaftar di push_subscriptions.'
+        : '';
     if (channels.length > 0) {
-      setNotifStatus(`Tes notifikasi terkirim via: ${channels.join(', ')}.`);
+      setNotifStatus(`Tes notifikasi terkirim via: ${channels.join(', ')}.${pushNote}`);
     } else {
-      setNotifStatus('Aktifkan Notifikasi Browser atau isi Telegram/Webhook terlebih dahulu.');
+      setNotifStatus(
+        `Aktifkan Notifikasi Browser atau isi Telegram/Webhook terlebih dahulu.${pushNote}`
+      );
     }
   };
 

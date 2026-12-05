@@ -27,6 +27,10 @@ import {
 } from './Icons';
 import CurrencyInput from './CurrencyInput';
 import PayslipModal from './PayslipModal';
+import {
+  isWebPushConfigured,
+  subscribeDeviceToWebPush,
+} from '../utils/webPush';
 
 const WEEK_LABELS = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
 
@@ -76,6 +80,11 @@ export function EmployeeHome({
   onNavigateTab,
 }) {
   const [now, setNow] = useState(() => new Date());
+  const [pushBannerHidden, setPushBannerHidden] = useState(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  );
+  const [pushLoading, setPushLoading] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState('');
   const [isCalendarExpanded, setIsCalendarExpanded] = useState(false);
   const [selectedDateKey, setSelectedDateKey] = useState(() => getTodayKey());
   const [viewMonth, setViewMonth] = useState(() => ({
@@ -267,6 +276,56 @@ export function EmployeeHome({
             </div>
           </div>
         </section>
+
+        {/* Banner Aktivasi Notifikasi Push Karyawan (Slip Gaji & Status Izin/Kasbon) */}
+        {isWebPushConfigured() && !pushBannerHidden && (
+          <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[var(--ink-primary)]">
+                  Notifikasi Slip Gaji & Persetujuan
+                </p>
+                <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                  Aktifkan agar pemberitahuan dari Owner tetap masuk saat aplikasi ditutup.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={pushLoading}
+                onClick={async () => {
+                  setPushLoading(true);
+                  setPushFeedback('');
+                  try {
+                    const res = await subscribeDeviceToWebPush();
+                    if (res.ok) {
+                      setPushFeedback('Notifikasi HP aktif! Perangkat ini sudah terdaftar.');
+                      setTimeout(() => setPushBannerHidden(true), 2500);
+                    } else if (res.reason === 'denied') {
+                      setPushFeedback('Izin notifikasi ditolak browser. Aktifkan di pengaturan situs.');
+                    } else {
+                      setPushFeedback('Gagal mendaftarkan notifikasi di perangkat ini.');
+                    }
+                  } catch (err) {
+                    setPushFeedback(err?.message || 'Gagal mengaktifkan notifikasi.');
+                  } finally {
+                    setPushLoading(false);
+                  }
+                }}
+                className="press-feedback min-h-11 shrink-0 rounded-xl bg-[var(--brand-green)] px-3.5 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)] disabled:opacity-50"
+              >
+                {pushLoading ? 'Memproses...' : 'Aktifkan'}
+              </button>
+            </div>
+            {pushFeedback && (
+              <p
+                role="status"
+                className="rounded-xl bg-[var(--brand-green-soft)] px-3 py-2 text-xs font-semibold text-[var(--brand-green)]"
+              >
+                {pushFeedback}
+              </p>
+            )}
+          </section>
+        )}
 
         {/* Kalender Kehadiran (Mingguan <-> Bulanan + Pilih Tanggal Manual) */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3">

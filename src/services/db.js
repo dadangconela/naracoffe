@@ -755,9 +755,13 @@ export async function dbDeletePushSubscription(endpoint) {
 }
 
 export async function dbSendWebPush({ target, targetUserId, title, body, tag }) {
-  if (!isSupabaseConfigured || !supabase) return { ok: false, sent: 0 };
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, sent: 0, error: 'Supabase belum aktif.' };
+  }
   const token = getSessionToken();
-  if (!token) return { ok: false, sent: 0 };
+  if (!token) {
+    return { ok: false, sent: 0, error: 'Sesi login tidak ditemukan.' };
+  }
   try {
     const { data, error } = await supabase.functions.invoke('send-push', {
       body: {
@@ -769,9 +773,19 @@ export async function dbSendWebPush({ target, targetUserId, title, body, tag }) 
         tag: tag || 'nara-coffe-push',
       },
     });
-    if (error) return { ok: false, sent: 0 };
+    if (error) {
+      return {
+        ok: false,
+        sent: 0,
+        error: error.message || 'Edge Function send-push menolak permintaan.',
+      };
+    }
     return data || { ok: true, sent: 0 };
-  } catch {
-    return { ok: false, sent: 0 };
+  } catch (err) {
+    return {
+      ok: false,
+      sent: 0,
+      error: err?.message || 'Gagal menghubungi Edge Function send-push.',
+    };
   }
 }
