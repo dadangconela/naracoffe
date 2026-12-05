@@ -143,6 +143,8 @@ function initSchema(db) {
       user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
       month_key TEXT NOT NULL,
       amount INTEGER NOT NULL,
+      approved_amount INTEGER,
+      owner_note TEXT DEFAULT '',
       reason TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'Menunggu',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -196,6 +198,15 @@ function initSchema(db) {
     for (const r of legacyRows) {
       upd.run(hashPassword(r.password || '123456'), r.id);
     }
+  }
+
+  // Migrasi kolom baru kasbon_requests bila belum ada
+  const kasbonCols = db.prepare('PRAGMA table_info(kasbon_requests)').all().map((c) => c.name);
+  if (!kasbonCols.includes('approved_amount')) {
+    db.exec('ALTER TABLE kasbon_requests ADD COLUMN approved_amount INTEGER');
+  }
+  if (!kasbonCols.includes('owner_note')) {
+    db.exec("ALTER TABLE kasbon_requests ADD COLUMN owner_note TEXT DEFAULT ''");
   }
 
   seedInitialData(db);
@@ -791,10 +802,24 @@ export function insertKasbonLocal(token, req) {
   return saved;
 }
 
-export function updateKasbonStatusLocal(token, id, status) {
+export function updateKasbonStatusLocal(token, id, status, approvedAmount = null, ownerNote = '') {
   requireOwnerLocal(token);
   const db = getLocalDb();
-  db.prepare('UPDATE kasbon_requests SET status = ? WHERE id = ?').run(status, id);
+  const existing = db.prepare('SELECT amount FROM kasbon_requests WHERE id = ?').get(id);
+  const finalAmount =
+    status === 'Disetujui'
+      ? Math.max(
+          0,
+          Number(
+            approvedAmount !== null && approvedAmount !== undefined
+              ? approvedAmount
+              : existing?.amount || 0
+          )
+        )
+      : null;
+  db.prepare(
+    'UPDATE kasbon_requests SET status = ?, approved_amount = ?, owner_note = ? WHERE id = ?'
+  ).run(status, finalAmount, String(ownerNote || ''), id);
 }
 
 export function upsertAdjustmentLocal(token, adj) {

@@ -201,7 +201,14 @@ export default function App() {
               for (const req of remote.kasbonRequests || []) {
                 const old = prevKasbonMap.get(req.id);
                 if (old && old.status !== req.status) {
-                  const msg = `Pengajuan kasbon ${formatRupiah(req.amount)} Anda: ${req.status}.`;
+                  const hasCustomAmount =
+                    req.status === 'Disetujui' &&
+                    req.approvedAmount !== null &&
+                    req.approvedAmount !== undefined &&
+                    req.approvedAmount !== req.amount;
+                  const msg = hasCustomAmount
+                    ? `Kasbon Anda disetujui sebesar ${formatRupiah(req.approvedAmount)} (dari pengajuan ${formatRupiah(req.amount)}).`
+                    : `Pengajuan kasbon ${formatRupiah(req.amount)} Anda: ${req.status}.`;
                   showToast(msg);
                   showLocalBrowserNotification(`${remote.shopConfig.shopName} | Status Kasbon`, msg);
                 }
@@ -593,28 +600,60 @@ export default function App() {
     }
   };
 
-  const handleUpdateKasbonStatus = async (id, status) => {
+  const handleUpdateKasbonStatus = async (
+    id,
+    status,
+    { approvedAmount = null, ownerNote = '' } = {}
+  ) => {
+    const targetKasbon = (state.kasbonRequests || []).find((k) => k.id === id);
+    const finalApproved =
+      status === 'Disetujui'
+        ? Math.max(
+            0,
+            Number(
+              approvedAmount !== null && approvedAmount !== undefined
+                ? approvedAmount
+                : targetKasbon?.amount || 0
+            )
+          )
+        : null;
+    const cleanNote = String(ownerNote || '').trim();
+
     setState((prev) => ({
       ...prev,
       kasbonRequests: (prev.kasbonRequests || []).map((k) =>
-        k.id === id ? { ...k, status } : k
+        k.id === id
+          ? { ...k, status, approvedAmount: finalApproved, ownerNote: cleanNote }
+          : k
       ),
     }));
-    const targetKasbon = (state.kasbonRequests || []).find((k) => k.id === id);
     try {
-      await dbUpdateKasbonStatus(id, status);
+      await dbUpdateKasbonStatus(id, status, {
+        approvedAmount: finalApproved,
+        ownerNote: cleanNote,
+      });
       if (targetKasbon?.userId) {
+        const isAdjusted =
+          status === 'Disetujui' &&
+          finalApproved !== null &&
+          finalApproved !== targetKasbon.amount;
+        const noteSuffix = cleanNote ? ` Catatan: ${cleanNote}` : '';
+        const bodyText = isAdjusted
+          ? `Kasbon Anda disetujui sebesar ${formatRupiah(finalApproved)} (dari pengajuan ${formatRupiah(targetKasbon.amount)}).${noteSuffix}`
+          : `Pengajuan kasbon ${formatRupiah(targetKasbon.amount)} Anda: ${status}.${noteSuffix}`;
         dbSendWebPush({
           target: 'user',
           targetUserId: targetKasbon.userId,
           title: `${state.shopConfig.shopName} | Status Kasbon`,
-          body: `Pengajuan kasbon ${formatRupiah(targetKasbon.amount)} Anda: ${status}.`,
+          body: bodyText,
           tag: `kasbon-status-${id}`,
         });
       }
       showToast(
         status === 'Disetujui'
-          ? 'Kasbon disetujui dan otomatis memotong gaji bulan terkait.'
+          ? finalApproved !== null && targetKasbon && finalApproved !== targetKasbon.amount
+            ? `Kasbon disetujui sebesar ${formatRupiah(finalApproved)} dan otomatis memotong gaji.`
+            : 'Kasbon disetujui dan otomatis memotong gaji bulan terkait.'
           : 'Pengajuan kasbon ditolak.'
       );
     } catch (err) {
@@ -1004,8 +1043,16 @@ export default function App() {
         )}
         {isOwner && activeTab === 'settings' && (
           <OwnerSettings
+            ownerUser={activeUser}
             shopConfig={state.shopConfig}
             onSaveShopConfig={handleSaveShopConfig}
+            onUpdateOwnerAccount={async (payload) => {
+              await handleUpdateEmployee(activeUser.id, {
+                ...payload,
+                role: 'owner',
+                isActive: true,
+              });
+            }}
             onCleanupOldPhotos={async (days = 90) => {
               const res = await dbCleanupOldPhotos(days);
               await syncFromSupabase({ silent: true });

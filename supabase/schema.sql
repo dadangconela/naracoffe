@@ -129,10 +129,15 @@ create table if not exists public.kasbon_requests (
   user_id text not null references public.employees(id) on delete cascade,
   month_key text not null,
   amount integer not null,
+  approved_amount integer,
+  owner_note text default '',
   reason text not null,
   status text not null default 'Menunggu',
   created_at timestamptz not null default now()
 );
+
+alter table public.kasbon_requests add column if not exists approved_amount integer;
+alter table public.kasbon_requests add column if not exists owner_note text default '';
 
 -- 5. Penyesuaian Bonus, Kasbon & Lembur Manual per Bulan
 create table if not exists public.payroll_adjustments (
@@ -878,7 +883,13 @@ begin
 end;
 $$;
 
-create or replace function public.nara_update_kasbon_status(p_token text, p_id text, p_status text)
+create or replace function public.nara_update_kasbon_status(
+  p_token text,
+  p_id text,
+  p_status text,
+  p_approved_amount integer default null,
+  p_owner_note text default ''
+)
 returns void
 language plpgsql
 security definer
@@ -886,11 +897,27 @@ set search_path = public, extensions
 as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
+  v_orig_amount integer;
+  v_final_amount integer;
 begin
   if v_me.role <> 'owner' then
     raise exception 'Hanya Owner yang dapat memproses pengajuan kasbon.' using errcode = '42501';
   end if;
-  update public.kasbon_requests set status = p_status where id = p_id;
+
+  select amount into v_orig_amount from public.kasbon_requests where id = p_id;
+
+  if p_status = 'Disetujui' then
+    v_final_amount := greatest(0, coalesce(p_approved_amount, v_orig_amount, 0));
+  else
+    v_final_amount := null;
+  end if;
+
+  update public.kasbon_requests
+  set
+    status = p_status,
+    approved_amount = v_final_amount,
+    owner_note = coalesce(p_owner_note, '')
+  where id = p_id;
 end;
 $$;
 
@@ -1096,7 +1123,7 @@ grant execute on function public.nara_delete_attendance(text, text) to anon, aut
 grant execute on function public.nara_insert_leave(text, jsonb) to anon, authenticated;
 grant execute on function public.nara_update_leave_status(text, text, text) to anon, authenticated;
 grant execute on function public.nara_insert_kasbon(text, jsonb) to anon, authenticated;
-grant execute on function public.nara_update_kasbon_status(text, text, text) to anon, authenticated;
+grant execute on function public.nara_update_kasbon_status(text, text, text, integer, text) to anon, authenticated;
 grant execute on function public.nara_upsert_adjustment(text, jsonb) to anon, authenticated;
 grant execute on function public.nara_upsert_payslip(text, jsonb) to anon, authenticated;
 grant execute on function public.nara_cleanup_old_photos(text, integer) to anon, authenticated;
@@ -1106,3 +1133,4 @@ grant execute on function public.nara_delete_push_subscription(text, text) to an
 -- Hapus fungsi RPC lama yang tidak memverifikasi sesi atau signature lama
 drop function if exists public.record_attendance_server(text, text, text, integer, integer, text);
 drop function if exists public.nara_fetch_all(text);
+drop function if exists public.nara_update_kasbon_status(text, text, text);

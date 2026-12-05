@@ -58,6 +58,10 @@ export function OwnerToday({
   const [selectedChartDay, setSelectedChartDay] = useState(() => todayKey);
   const [photoPreview, setPhotoPreview] = useState(null);
   const [manualTarget, setManualTarget] = useState(null); // { emp, dateKey, rec }
+  const [editingKasbonId, setEditingKasbonId] = useState(null);
+  const [kasbonAdjustAmount, setKasbonAdjustAmount] = useState('');
+  const [kasbonOwnerNote, setKasbonOwnerNote] = useState('');
+  const [kasbonAdjustError, setKasbonAdjustError] = useState('');
 
   useEffect(() => {
     if (!photoPreview) return;
@@ -519,13 +523,14 @@ export function OwnerToday({
                 <ul className="space-y-2.5">
                   {pendingKasbons.map((k) => {
                     const emp = users.find((u) => u.id === k.userId);
+                    const isAdjusting = editingKasbonId === k.id;
                     return (
                       <li
                         key={k.id}
                         className="rounded-2xl border border-[var(--accent-coffee)]/35 bg-[var(--surface-white)] p-4 space-y-3"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
+                          <div className="min-w-0">
                             <p className="text-sm font-bold text-[var(--ink-primary)]">
                               {emp?.name || 'Karyawan'} | Kasbon
                             </p>
@@ -533,26 +538,126 @@ export function OwnerToday({
                               Potong gaji {formatMonthID(k.monthKey)} | {k.reason}
                             </p>
                           </div>
-                          <span className="font-display text-base font-bold text-[var(--accent-coffee)] tabular-nums shrink-0">
-                            {formatRupiah(k.amount)}
-                          </span>
+                          <div className="text-right shrink-0">
+                            <span className="block text-[10px] font-semibold text-[var(--ink-secondary)]">
+                              Diajukan
+                            </span>
+                            <span className="font-display text-base font-bold text-[var(--accent-coffee)] tabular-nums">
+                              {formatRupiah(k.amount)}
+                            </span>
+                          </div>
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onUpdateKasbonStatus(k.id, 'Ditolak')}
-                            className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
-                          >
-                            Tolak
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateKasbonStatus(k.id, 'Disetujui')}
-                            className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
-                          >
-                            Setujui & Potong Gaji
-                          </button>
-                        </div>
+
+                        {isAdjusting ? (
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 space-y-3">
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`kasbon-adj-${k.id}`}
+                                className="block text-xs font-semibold text-[var(--ink-primary)]"
+                              >
+                                Nominal Disetujui Owner
+                              </label>
+                              <CurrencyInput
+                                id={`kasbon-adj-${k.id}`}
+                                value={kasbonAdjustAmount}
+                                onChange={(val) => {
+                                  setKasbonAdjustAmount(val);
+                                  setKasbonAdjustError('');
+                                }}
+                                placeholder="Contoh: 150.000"
+                                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`kasbon-note-${k.id}`}
+                                className="block text-xs font-semibold text-[var(--ink-primary)]"
+                              >
+                                Catatan Owner (Opsional)
+                              </label>
+                              <input
+                                id={`kasbon-note-${k.id}`}
+                                type="text"
+                                value={kasbonOwnerNote}
+                                onChange={(e) => setKasbonOwnerNote(e.target.value)}
+                                placeholder="Misal: Disetujui sebagian sesuai kas toko"
+                                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-xs text-[var(--ink-primary)]"
+                              />
+                            </div>
+                            {kasbonAdjustError && (
+                              <p role="alert" className="text-xs font-semibold text-[var(--danger)]">
+                                {kasbonAdjustError}
+                              </p>
+                            )}
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingKasbonId(null);
+                                  setKasbonAdjustError('');
+                                }}
+                                className="press-feedback min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)]"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const num = Number(kasbonAdjustAmount || 0);
+                                  if (num <= 0) {
+                                    setKasbonAdjustError('Masukkan nominal yang disetujui (lebih dari Rp 0).');
+                                    return;
+                                  }
+                                  onUpdateKasbonStatus(k.id, 'Disetujui', {
+                                    approvedAmount: num,
+                                    ownerNote: kasbonOwnerNote.trim(),
+                                  });
+                                  setEditingKasbonId(null);
+                                  setKasbonOwnerNote('');
+                                  setKasbonAdjustError('');
+                                }}
+                                className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                              >
+                                Setujui {Number(kasbonAdjustAmount || 0) > 0 ? formatRupiah(Number(kasbonAdjustAmount)) : ''}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onUpdateKasbonStatus(k.id, 'Ditolak')}
+                                className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
+                              >
+                                Tolak
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateKasbonStatus(k.id, 'Disetujui', {
+                                    approvedAmount: k.amount,
+                                  })
+                                }
+                                className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                              >
+                                Setujui Penuh
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingKasbonId(k.id);
+                                setKasbonAdjustAmount(String(k.amount || ''));
+                                setKasbonOwnerNote('');
+                                setKasbonAdjustError('');
+                              }}
+                              className="press-feedback w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                            >
+                              Setujui dengan Nominal Berbeda
+                            </button>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -923,11 +1028,22 @@ export function OwnerToday({
 }
 
 export function OwnerSettings({
+  ownerUser,
   shopConfig,
   onSaveShopConfig,
+  onUpdateOwnerAccount,
   onCleanupOldPhotos,
   onResetAllData,
 }) {
+  const [ownerName, setOwnerName] = useState(ownerUser?.name || 'Owner');
+  const [ownerUsername, setOwnerUsername] = useState(ownerUser?.username || 'owner');
+  const [ownerNewPassword, setOwnerNewPassword] = useState('');
+  const [ownerConfirmPassword, setOwnerConfirmPassword] = useState('');
+  const [showOwnerPw, setShowOwnerPw] = useState(false);
+  const [ownerSaving, setOwnerSaving] = useState(false);
+  const [ownerError, setOwnerError] = useState('');
+  const [ownerSaved, setOwnerSaved] = useState('');
+
   const [cleaningPhotos, setCleaningPhotos] = useState(false);
   const [cleanupStatus, setCleanupStatus] = useState('');
   const [latInput, setLatInput] = useState(
@@ -1111,11 +1227,197 @@ export function OwnerSettings({
     setTimeout(() => setRateSaved(''), 3000);
   };
 
+  const handleSaveOwnerAccount = async (e) => {
+    e.preventDefault();
+    setOwnerError('');
+    setOwnerSaved('');
+
+    const cleanName = ownerName.trim();
+    const cleanUsername = ownerUsername.trim().toLowerCase().replace(/\s+/g, '');
+    const cleanPw = ownerNewPassword.trim();
+
+    if (!cleanName) {
+      setOwnerError('Nama Owner wajib diisi.');
+      return;
+    }
+    if (!cleanUsername) {
+      setOwnerError('Username Owner wajib diisi.');
+      return;
+    }
+    if (cleanPw && cleanPw.length < 6) {
+      setOwnerError('Password baru minimal 6 karakter.');
+      return;
+    }
+    if (cleanPw && cleanPw !== ownerConfirmPassword.trim()) {
+      setOwnerError('Konfirmasi password baru tidak cocok.');
+      return;
+    }
+
+    setOwnerSaving(true);
+    try {
+      await onUpdateOwnerAccount({
+        name: cleanName,
+        username: cleanUsername,
+        password: cleanPw,
+      });
+      setOwnerNewPassword('');
+      setOwnerConfirmPassword('');
+      setOwnerSaved(
+        cleanPw
+          ? 'Nama, username, dan password baru Owner tersimpan.'
+          : 'Profil akun Owner tersimpan.'
+      );
+      setTimeout(() => setOwnerSaved(''), 3500);
+    } catch (err) {
+      setOwnerError(err?.message || 'Gagal memperbarui akun Owner.');
+    } finally {
+      setOwnerSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <h1 className="font-display text-2xl font-semibold text-[var(--ink-primary)]">
         Pengaturan Kedai
       </h1>
+
+      {/* Akun Owner (Ubah Nama, Username & Password) */}
+      {onUpdateOwnerAccount && (
+        <form
+          onSubmit={handleSaveOwnerAccount}
+          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-4"
+          noValidate
+        >
+          <div>
+            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+              Akun Owner
+            </h2>
+            <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+              Ubah nama tampilan, username, atau ganti password login Owner.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="min-w-0 space-y-1">
+              <label
+                htmlFor="owner-name"
+                className="block text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                Nama Owner
+              </label>
+              <input
+                id="owner-name"
+                type="text"
+                value={ownerName}
+                onChange={(e) => {
+                  setOwnerName(e.target.value);
+                  setOwnerError('');
+                }}
+                placeholder="Nama Anda"
+                className="w-full min-w-0 min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm text-[var(--ink-primary)]"
+              />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <label
+                htmlFor="owner-username"
+                className="block text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                Username Login
+              </label>
+              <input
+                id="owner-username"
+                type="text"
+                autoCapitalize="none"
+                value={ownerUsername}
+                onChange={(e) => {
+                  setOwnerUsername(e.target.value.toLowerCase().replace(/\s+/g, ''));
+                  setOwnerError('');
+                }}
+                placeholder="owner"
+                className="w-full min-w-0 min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm text-[var(--ink-primary)]"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="owner-new-pw"
+              className="block text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              Password Baru (Opsional)
+            </label>
+            <div className="flex min-h-11 items-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] pl-3 pr-1 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--brand-green)]">
+              <input
+                id="owner-new-pw"
+                type={showOwnerPw ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={ownerNewPassword}
+                onChange={(e) => {
+                  setOwnerNewPassword(e.target.value);
+                  setOwnerError('');
+                }}
+                placeholder="Kosongkan jika tidak ingin ganti password"
+                className="w-full min-w-0 bg-transparent py-2 text-sm text-[var(--ink-primary)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowOwnerPw((prev) => !prev)}
+                className="press-feedback min-h-11 min-w-11 shrink-0 rounded-lg px-2.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)] hover:text-[var(--ink-primary)]"
+              >
+                {showOwnerPw ? 'Sembunyi' : 'Lihat'}
+              </button>
+            </div>
+          </div>
+
+          {ownerNewPassword.trim().length > 0 && (
+            <div className="space-y-1">
+              <label
+                htmlFor="owner-confirm-pw"
+                className="block text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                Konfirmasi Password Baru
+              </label>
+              <input
+                id="owner-confirm-pw"
+                type={showOwnerPw ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={ownerConfirmPassword}
+                onChange={(e) => {
+                  setOwnerConfirmPassword(e.target.value);
+                  setOwnerError('');
+                }}
+                placeholder="Ulangi password baru"
+                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm text-[var(--ink-primary)]"
+              />
+            </div>
+          )}
+
+          {ownerError && (
+            <p
+              role="alert"
+              className="rounded-xl bg-[var(--danger-bg)] px-3 py-2 text-xs font-semibold text-[var(--danger)]"
+            >
+              {ownerError}
+            </p>
+          )}
+          {ownerSaved && (
+            <p
+              role="status"
+              className="rounded-xl bg-[var(--brand-green-soft)] px-3 py-2 text-xs font-semibold text-[var(--brand-green)]"
+            >
+              {ownerSaved}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={ownerSaving}
+            className="press-feedback w-full min-h-11 rounded-xl bg-[var(--accent-coffee)] px-4 py-2.5 text-sm font-bold text-white hover:bg-[var(--accent-coffee-dark)] disabled:opacity-50"
+          >
+            {ownerSaving ? 'Menyimpan...' : 'Simpan Akun Owner'}
+          </button>
+        </form>
+      )}
 
       {/* Lokasi GPS Nara Coffe */}
       <form

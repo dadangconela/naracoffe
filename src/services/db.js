@@ -244,6 +244,11 @@ function mapKasbonFromDb(row) {
     userId: row.user_id,
     monthKey: row.month_key,
     amount: row.amount ?? 0,
+    approvedAmount:
+      row.approved_amount !== null && row.approved_amount !== undefined
+        ? Number(row.approved_amount)
+        : null,
+    ownerNote: row.owner_note || '',
     reason: row.reason || '',
     status: row.status || 'Menunggu',
     createdAt: row.created_at,
@@ -646,11 +651,11 @@ export async function dbInsertKasbon(req) {
   emitRealtimeSignal('kasbon');
 }
 
-export async function dbUpdateKasbonStatus(id, status) {
+export async function dbUpdateKasbonStatus(id, status, { approvedAmount = null, ownerNote = '' } = {}) {
   if (isLocalDbEnabled) {
     await localApi(`/kasbon/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, approvedAmount, ownerNote }),
     });
     return;
   }
@@ -659,6 +664,9 @@ export async function dbUpdateKasbonStatus(id, status) {
     p_token: getSessionToken(),
     p_id: id,
     p_status: status,
+    p_approved_amount:
+      approvedAmount !== null && approvedAmount !== undefined ? Number(approvedAmount) : null,
+    p_owner_note: ownerNote || '',
   });
   emitRealtimeSignal('kasbon');
 }

@@ -33,9 +33,11 @@ Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-    const vapidPublicKey = Deno.env.get('VAPID_PUBLIC_KEY') || '';
-    const vapidPrivateKey = Deno.env.get('VAPID_PRIVATE_KEY') || '';
-    const vapidSubject = Deno.env.get('VAPID_SUBJECT') || 'mailto:admin@naracoffe.local';
+    const vapidPublicKey = (Deno.env.get('VAPID_PUBLIC_KEY') || '').trim();
+    const vapidPrivateKey = (Deno.env.get('VAPID_PRIVATE_KEY') || '').trim();
+    const vapidSubject = (
+      Deno.env.get('VAPID_SUBJECT') || 'mailto:dadangconela@gmail.com'
+    ).trim();
 
     if (!supabaseUrl || !serviceRoleKey || !vapidPublicKey || !vapidPrivateKey) {
       return jsonResponse(
@@ -149,7 +151,12 @@ Deno.serve(async (req) => {
           const e = err as { statusCode?: number; body?: string; message?: string };
           const statusCode = e?.statusCode;
           const detail = String(e?.body || e?.message || err || 'Unknown push error').slice(0, 200);
-          console.error('[send-push] delivery failed:', statusCode, detail);
+          console.error(
+            '[send-push] delivery failed:',
+            statusCode,
+            detail,
+            `(sub=${vapidSubject}, pubLen=${vapidPublicKey.length}, privLen=${vapidPrivateKey.length})`
+          );
           failed.push({ statusCode, message: detail });
           if (statusCode === 404 || statusCode === 410) {
             staleEndpoints.push(sub.endpoint);

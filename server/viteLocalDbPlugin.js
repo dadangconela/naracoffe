@@ -227,7 +227,13 @@ export function localDbPlugin() {
           if (req.method === 'PATCH' && pathname.startsWith('/api/local-db/kasbon/')) {
             const id = decodeURIComponent(pathname.slice('/api/local-db/kasbon/'.length));
             const body = await readJsonBody(req);
-            updateKasbonStatusLocal(token, id, body.status);
+            updateKasbonStatusLocal(
+              token,
+              id,
+              body.status,
+              body.approvedAmount ?? null,
+              body.ownerNote || ''
+            );
             broadcast('sync', { kind: 'kasbon' });
             return sendJson(res, 200, { ok: true });
           }

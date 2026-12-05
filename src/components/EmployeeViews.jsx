@@ -1049,33 +1049,53 @@ export function EmployeeLeave({
               </div>
             ) : (
               <ul className="space-y-2.5">
-                {myKasbons.map((k) => (
-                  <li
-                    key={k.id}
-                    className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-base font-bold text-[var(--ink-primary)] tabular-nums">
-                        {formatRupiah(k.amount)}
-                      </span>
-                      <span
-                        className={`rounded-lg px-2 py-0.5 text-xs font-semibold ${
-                          k.status === 'Disetujui'
-                            ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
-                            : k.status === 'Ditolak'
-                            ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
-                            : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
-                        }`}
-                      >
-                        {k.status}
-                      </span>
-                    </div>
-                    <p className="text-xs font-medium text-[var(--ink-secondary)]">
-                      Potong gaji: {formatMonthID(k.monthKey)}
-                    </p>
-                    <p className="text-xs text-[var(--ink-secondary)]">{k.reason}</p>
-                  </li>
-                ))}
+                {myKasbons.map((k) => {
+                  const isAdjusted =
+                    k.status === 'Disetujui' &&
+                    k.approvedAmount !== null &&
+                    k.approvedAmount !== undefined &&
+                    k.approvedAmount !== k.amount;
+                  const shownAmount = isAdjusted ? k.approvedAmount : k.amount;
+                  return (
+                    <li
+                      key={k.id}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-display text-base font-bold text-[var(--ink-primary)] tabular-nums">
+                            {formatRupiah(shownAmount)}
+                          </span>
+                          {isAdjusted && (
+                            <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                              Diajukan: <span className="line-through">{formatRupiah(k.amount)}</span> (disesuaikan Owner)
+                            </p>
+                          )}
+                        </div>
+                        <span
+                          className={`rounded-lg px-2 py-0.5 text-xs font-semibold shrink-0 ${
+                            k.status === 'Disetujui'
+                              ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                              : k.status === 'Ditolak'
+                              ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                              : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                          }`}
+                        >
+                          {k.status}
+                        </span>
+                      </div>
+                      <p className="text-xs font-medium text-[var(--ink-secondary)]">
+                        Potong gaji: {formatMonthID(k.monthKey)}
+                      </p>
+                      <p className="text-xs text-[var(--ink-secondary)]">{k.reason}</p>
+                      {k.ownerNote && (
+                        <p className="rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs text-[var(--ink-primary)]">
+                          <strong className="font-semibold">Catatan Owner:</strong> {k.ownerNote}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>

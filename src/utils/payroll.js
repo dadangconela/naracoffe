@@ -83,7 +83,16 @@ export function computeMonthlyPayroll(
       k.status === 'Disetujui'
   );
   const kasbonTotal = approvedKasbons.reduce(
-    (sum, k) => sum + Math.max(0, Number(k.amount || 0)),
+    (sum, k) =>
+      sum +
+      Math.max(
+        0,
+        Number(
+          k.approvedAmount !== null && k.approvedAmount !== undefined
+            ? k.approvedAmount
+            : k.amount || 0
+        )
+      ),
     0
   );
 
