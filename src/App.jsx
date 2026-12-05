@@ -15,6 +15,10 @@ import {
   evaluateGpsQuality,
   showLocalBrowserNotification,
 } from './utils/notify';
+import {
+  syncExistingWebPushSubscription,
+  unsubscribeDeviceFromWebPush,
+} from './utils/webPush';
 import { isDatabaseConnected, isLocalDbEnabled } from './lib/supabase';
 import {
   clearSessionToken,
@@ -27,6 +31,7 @@ import {
   dbLogout,
   dbRecordAttendanceServer,
   dbSaveShopConfig,
+  dbSendWebPush,
   dbUpdateKasbonStatus,
   dbUpdateLeaveStatus,
   dbUpsertAdjustment,
@@ -241,6 +246,8 @@ export default function App() {
   useEffect(() => {
     if (!isDatabaseConnected || !loggedInUserId) return;
 
+    syncExistingWebPushSubscription();
+
     let debounceTimer = null;
     const triggerSilentSync = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
@@ -282,6 +289,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    await unsubscribeDeviceFromWebPush();
     await dbLogout();
     setHasSession(false);
     setLoggedInUserId(null);
@@ -465,13 +473,21 @@ export default function App() {
             ? formatTimeID(savedRecord.clockInAt)
             : formatTimeID(savedRecord.clockOutAt);
         const flagSuffix = savedRecord.gpsFlag ? `\nCatatan: ${savedRecord.gpsFlag}` : '';
+        const notifTitle = `${state.shopConfig.shopName} | ${
+          mode === 'in' ? 'Absen Masuk' : 'Absen Pulang'
+        }`;
+        const notifBody = `${activeUser.name} ${
+          mode === 'in' ? 'masuk' : 'pulang'
+        } pukul ${timeStr} (jarak ${formatDistance(distanceMeters)}).${flagSuffix}`;
         dispatchOwnerNotification(state.shopConfig, {
-          title: `${state.shopConfig.shopName} | ${
-            mode === 'in' ? 'Absen Masuk' : 'Absen Pulang'
-          }`,
-          message: `${activeUser.name} ${
-            mode === 'in' ? 'masuk' : 'pulang'
-          } pukul ${timeStr} (jarak ${formatDistance(distanceMeters)}).${flagSuffix}`,
+          title: notifTitle,
+          message: notifBody,
+        });
+        dbSendWebPush({
+          target: 'owners',
+          title: notifTitle,
+          body: notifBody,
+          tag: `att-${activeUser.id}-${mode}`,
         });
         showToast(
           mode === 'in'
@@ -500,9 +516,17 @@ export default function App() {
     }));
     try {
       await dbInsertLeave(newReq);
+      const leaveTitle = `${state.shopConfig.shopName} | Pengajuan ${type}`;
+      const leaveBody = `${activeUser.name} mengajukan ${type} untuk ${dateKey}: ${reason}`;
       dispatchOwnerNotification(state.shopConfig, {
-        title: `${state.shopConfig.shopName} | Pengajuan ${type}`,
-        message: `${activeUser.name} mengajukan ${type} untuk ${dateKey}: ${reason}`,
+        title: leaveTitle,
+        message: leaveBody,
+      });
+      dbSendWebPush({
+        target: 'owners',
+        title: leaveTitle,
+        body: leaveBody,
+        tag: `leave-${newReq.id}`,
       });
     } catch (err) {
       showToast(`Gagal sinkron izin ke server: ${err.message}`);
@@ -516,8 +540,18 @@ export default function App() {
         l.id === id ? { ...l, status } : l
       ),
     }));
+    const targetLeave = state.leaveRequests.find((l) => l.id === id);
     try {
       await dbUpdateLeaveStatus(id, status);
+      if (targetLeave?.userId) {
+        dbSendWebPush({
+          target: 'user',
+          targetUserId: targetLeave.userId,
+          title: `${state.shopConfig.shopName} | Status ${targetLeave.type}`,
+          body: `Pengajuan ${targetLeave.type} (${targetLeave.dateKey}) Anda: ${status}.`,
+          tag: `leave-status-${id}`,
+        });
+      }
       showToast(`Pengajuan izin ditandai: ${status}.`);
     } catch (err) {
       showToast(`Gagal memperbarui status izin: ${err.message}`);
@@ -540,11 +574,19 @@ export default function App() {
     }));
     try {
       await dbInsertKasbon(newKasbon);
+      const kasbonTitle = `${state.shopConfig.shopName} | Pengajuan Kasbon`;
+      const kasbonBody = `${activeUser.name} mengajukan kasbon ${formatRupiah(
+        newKasbon.amount
+      )} (potong gaji ${formatMonthID(monthKey)}): ${reason}`;
       dispatchOwnerNotification(state.shopConfig, {
-        title: `${state.shopConfig.shopName} | Pengajuan Kasbon`,
-        message: `${activeUser.name} mengajukan kasbon ${formatRupiah(
-          newKasbon.amount
-        )} (potong gaji ${formatMonthID(monthKey)}): ${reason}`,
+        title: kasbonTitle,
+        message: kasbonBody,
+      });
+      dbSendWebPush({
+        target: 'owners',
+        title: kasbonTitle,
+        body: kasbonBody,
+        tag: `kasbon-${newKasbon.id}`,
       });
     } catch (err) {
       showToast(`Gagal sinkron kasbon ke server: ${err.message}`);
@@ -558,8 +600,18 @@ export default function App() {
         k.id === id ? { ...k, status } : k
       ),
     }));
+    const targetKasbon = (state.kasbonRequests || []).find((k) => k.id === id);
     try {
       await dbUpdateKasbonStatus(id, status);
+      if (targetKasbon?.userId) {
+        dbSendWebPush({
+          target: 'user',
+          targetUserId: targetKasbon.userId,
+          title: `${state.shopConfig.shopName} | Status Kasbon`,
+          body: `Pengajuan kasbon ${formatRupiah(targetKasbon.amount)} Anda: ${status}.`,
+          tag: `kasbon-status-${id}`,
+        });
+      }
       showToast(
         status === 'Disetujui'
           ? 'Kasbon disetujui dan otomatis memotong gaji bulan terkait.'
@@ -685,6 +737,15 @@ export default function App() {
     });
     try {
       await dbUpsertPayslip(publishedSlip);
+      dbSendWebPush({
+        target: 'user',
+        targetUserId: publishedSlip.userId,
+        title: `${state.shopConfig.shopName} | Slip Gaji Terbit`,
+        body: `Slip gaji ${formatMonthID(publishedSlip.monthKey)} sebesar ${formatRupiah(
+          publishedSlip.netSalary
+        )} sudah tersedia.`,
+        tag: `payslip-${slipId}`,
+      });
       showToast(`Slip gaji ${calc.employeeName} berhasil diterbitkan.`);
     } catch (err) {
       showToast(`Gagal menerbitkan slip ke server: ${err.message}`);

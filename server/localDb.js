@@ -100,6 +100,15 @@ function initSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_user
       ON auth_sessions(user_id);
 
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS attendance_records (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
@@ -929,4 +938,35 @@ export function cleanupOldPhotosLocal(token, days = 90) {
     recordsCleaned: Number(info.changes || 0),
     filesDeleted,
   };
+}
+
+export function savePushSubscriptionLocal(token, sub) {
+  const me = requireSessionLocal(token);
+  const db = getLocalDb();
+  db.prepare(`
+    INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, user_agent, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET
+      user_id = excluded.user_id,
+      p256dh = excluded.p256dh,
+      auth = excluded.auth,
+      user_agent = excluded.user_agent,
+      updated_at = excluded.updated_at
+  `).run(
+    String(sub.endpoint || '').trim(),
+    me.id,
+    String(sub.p256dh || '').trim(),
+    String(sub.auth || '').trim(),
+    String(sub.userAgent || ''),
+    new Date().toISOString()
+  );
+}
+
+export function deletePushSubscriptionLocal(token, endpoint) {
+  const me = requireSessionLocal(token);
+  const db = getLocalDb();
+  db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?').run(
+    String(endpoint || '').trim(),
+    me.id
+  );
 }

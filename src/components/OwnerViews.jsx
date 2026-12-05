@@ -13,6 +13,12 @@ import {
   isBrowserNotificationSupported,
   requestBrowserNotificationPermission,
 } from '../utils/notify';
+import {
+  isWebPushConfigured,
+  subscribeDeviceToWebPush,
+  unsubscribeDeviceFromWebPush,
+} from '../utils/webPush';
+import { dbSendWebPush } from '../services/db';
 import { formatMonthID, formatRupiah } from '../utils/payroll';
 import {
   computeDisciplineReport,
@@ -953,11 +959,34 @@ export function OwnerSettings({
 
   const handleToggleBrowserNotif = async () => {
     if (enableBrowserNotif) {
+      await unsubscribeDeviceFromWebPush();
       setEnableBrowserNotif(false);
       onSaveShopConfig({ ...shopConfig, enableBrowserNotif: false });
-      setNotifStatus('Notifikasi browser dimatikan.');
+      setNotifStatus('Notifikasi push di perangkat ini dimatikan.');
       return;
     }
+
+    if (isWebPushConfigured()) {
+      try {
+        const res = await subscribeDeviceToWebPush();
+        if (res.ok) {
+          setEnableBrowserNotif(true);
+          onSaveShopConfig({ ...shopConfig, enableBrowserNotif: true });
+          setNotifStatus(
+            'Web Push PWA aktif! Notifikasi akan tetap masuk meski aplikasi ditutup.'
+          );
+          return;
+        }
+        if (res.reason === 'denied') {
+          setNotifStatus('Izin notifikasi ditolak browser. Aktifkan di pengaturan situs.');
+          return;
+        }
+      } catch (err) {
+        setNotifStatus(err?.message || 'Gagal mengaktifkan Web Push di perangkat ini.');
+        return;
+      }
+    }
+
     const perm = await requestBrowserNotificationPermission();
     if (perm === 'granted') {
       setEnableBrowserNotif(true);
@@ -996,6 +1025,15 @@ export function OwnerSettings({
       title: `${shopConfig.shopName} | Tes Notifikasi`,
       message: 'Notifikasi otomatis absensi & izin sudah terhubung ke HP Owner.',
     });
+    const pushRes = await dbSendWebPush({
+      target: 'self',
+      title: `${shopConfig.shopName} | Tes Web Push`,
+      body: 'Web Push PWA aktif! Notifikasi ini tetap masuk meski aplikasi ditutup.',
+      tag: 'test-web-push',
+    });
+    if (pushRes?.sent > 0) {
+      channels.push('web-push');
+    }
     setNotifTesting(false);
     if (channels.length > 0) {
       setNotifStatus(`Tes notifikasi terkirim via: ${channels.join(', ')}.`);

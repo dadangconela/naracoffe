@@ -719,3 +719,59 @@ export async function dbUpsertPayslip(slip) {
   });
   emitRealtimeSignal('payslip');
 }
+
+export async function dbSavePushSubscription({ endpoint, p256dh, auth, userAgent }) {
+  if (isLocalDbEnabled) {
+    await localApi('/push-subscriptions', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, p256dh, auth, userAgent }),
+    });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_save_push_subscription', {
+    p_token: getSessionToken(),
+    p_endpoint: endpoint,
+    p_p256dh: p256dh,
+    p_auth: auth,
+    p_user_agent: userAgent || '',
+  });
+}
+
+export async function dbDeletePushSubscription(endpoint) {
+  if (!endpoint) return;
+  if (isLocalDbEnabled) {
+    await localApi('/push-subscriptions', {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+    });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_delete_push_subscription', {
+    p_token: getSessionToken(),
+    p_endpoint: endpoint,
+  });
+}
+
+export async function dbSendWebPush({ target, targetUserId, title, body, tag }) {
+  if (!isSupabaseConfigured || !supabase) return { ok: false, sent: 0 };
+  const token = getSessionToken();
+  if (!token) return { ok: false, sent: 0 };
+  try {
+    const { data, error } = await supabase.functions.invoke('send-push', {
+      body: {
+        token,
+        target,
+        targetUserId: targetUserId || '',
+        title,
+        body,
+        tag: tag || 'nara-coffe-push',
+      },
+    });
+    if (error) return { ok: false, sent: 0 };
+    return data || { ok: true, sent: 0 };
+  } catch {
+    return { ok: false, sent: 0 };
+  }
+}

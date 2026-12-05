@@ -5,6 +5,7 @@ import {
   cleanupOldPhotosLocal,
   deleteAttendanceLocal,
   deleteEmployeeLocal,
+  deletePushSubscriptionLocal,
   fetchAllLocalData,
   getLocalDb,
   getLocalDbPaths,
@@ -14,6 +15,7 @@ import {
   logoutLocal,
   recordAttendanceServerLocal,
   requireSessionLocal,
+  savePushSubscriptionLocal,
   saveShopConfigLocal,
   saveUploadedPhotoLocal,
   updateKasbonStatusLocal,
@@ -147,6 +149,18 @@ export function localDbPlugin() {
           if (req.method === 'POST' && pathname === '/api/local-db/cleanup-photos') {
             const body = await readJsonBody(req);
             return sendJson(res, 200, cleanupOldPhotosLocal(token, body.days ?? 90));
+          }
+
+          if (req.method === 'POST' && pathname === '/api/local-db/push-subscriptions') {
+            const body = await readJsonBody(req);
+            savePushSubscriptionLocal(token, body);
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (req.method === 'DELETE' && pathname === '/api/local-db/push-subscriptions') {
+            const body = await readJsonBody(req);
+            deletePushSubscriptionLocal(token, body.endpoint);
+            return sendJson(res, 200, { ok: true });
           }
 
           if (req.method === 'POST' && pathname === '/api/local-db/shop-config') {

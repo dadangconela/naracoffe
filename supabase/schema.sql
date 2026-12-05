@@ -79,6 +79,19 @@ create table if not exists public.auth_sessions (
 create index if not exists idx_auth_sessions_user
   on public.auth_sessions(user_id);
 
+-- 2c. Langganan Web Push PWA (agar notifikasi masuk saat aplikasi ditutup)
+create table if not exists public.push_subscriptions (
+  endpoint text primary key,
+  user_id text not null references public.employees(id) on delete cascade,
+  p256dh text not null,
+  auth text not null,
+  user_agent text default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_push_subscriptions_user
+  on public.push_subscriptions(user_id);
+
 -- 3. Catatan Absensi Harian
 create table if not exists public.attendance_records (
   id text primary key,
@@ -178,6 +191,7 @@ alter default privileges in schema public revoke all on tables from anon, authen
 alter table public.shop_config enable row level security;
 alter table public.employees enable row level security;
 alter table public.auth_sessions enable row level security;
+alter table public.push_subscriptions enable row level security;
 alter table public.attendance_records enable row level security;
 alter table public.leave_requests enable row level security;
 alter table public.kasbon_requests enable row level security;
@@ -1013,6 +1027,56 @@ begin
 end;
 $$;
 
+-- 18. RPC Langganan Web Push PWA (Owner & Karyawan)
+create or replace function public.nara_save_push_subscription(
+  p_token text,
+  p_endpoint text,
+  p_p256dh text,
+  p_auth text,
+  p_user_agent text default ''
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if coalesce(trim(p_endpoint), '') = '' or coalesce(trim(p_p256dh), '') = '' or coalesce(trim(p_auth), '') = '' then
+    raise exception 'Data langganan push tidak lengkap.';
+  end if;
+
+  insert into public.push_subscriptions (endpoint, user_id, p256dh, auth, user_agent, updated_at)
+  values (trim(p_endpoint), v_me.id, trim(p_p256dh), trim(p_auth), coalesce(p_user_agent, ''), now())
+  on conflict (endpoint) do update set
+    user_id = excluded.user_id,
+    p256dh = excluded.p256dh,
+    auth = excluded.auth,
+    user_agent = excluded.user_agent,
+    updated_at = now();
+end;
+$$;
+
+create or replace function public.nara_delete_push_subscription(
+  p_token text,
+  p_endpoint text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if coalesce(trim(p_endpoint), '') <> '' then
+    delete from public.push_subscriptions
+    where endpoint = trim(p_endpoint) and user_id = v_me.id;
+  end if;
+end;
+$$;
+
 -- Izinkan eksekusi hanya untuk fungsi RPC publik yang terverifikasi
 grant usage on schema public to anon, authenticated;
 grant execute on function public.nara_login(text, text) to anon, authenticated;
@@ -1031,6 +1095,8 @@ grant execute on function public.nara_update_kasbon_status(text, text, text) to 
 grant execute on function public.nara_upsert_adjustment(text, jsonb) to anon, authenticated;
 grant execute on function public.nara_upsert_payslip(text, jsonb) to anon, authenticated;
 grant execute on function public.nara_cleanup_old_photos(text, integer) to anon, authenticated;
+grant execute on function public.nara_save_push_subscription(text, text, text, text, text) to anon, authenticated;
+grant execute on function public.nara_delete_push_subscription(text, text) to anon, authenticated;
 
 -- Hapus fungsi RPC lama yang tidak memverifikasi sesi atau signature lama
 drop function if exists public.record_attendance_server(text, text, text, integer, integer, text);
