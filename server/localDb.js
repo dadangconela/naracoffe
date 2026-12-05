@@ -72,7 +72,7 @@ function initSchema(db) {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       position TEXT NOT NULL DEFAULT 'Barista',
-      role TEXT NOT NULL CHECK (role IN ('employee', 'owner')) DEFAULT 'employee',
+      role TEXT NOT NULL CHECK (role IN ('employee', 'owner', 'superadmin')) DEFAULT 'employee',
       username TEXT UNIQUE,
       password_hash TEXT,
       shift_start TEXT NOT NULL DEFAULT '08:00',
@@ -107,6 +107,16 @@ function initSchema(db) {
       auth TEXT NOT NULL,
       user_agent TEXT DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL,
+      detail TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS attendance_records (
@@ -225,6 +235,7 @@ function seedInitialData(db) {
   `);
 
   const defaults = [
+    ['superadmin-1', 'Superadmin', 'Administrator Sistem', 'superadmin', 'superadmin', 'superadmin123', '08:00', '22:00'],
     ['owner-1', 'Owner', 'Pemilik Kedai', 'owner', 'owner', 'owner123', '08:00', '22:00'],
     ['emp-1', 'Karyawan 1', 'Barista', 'employee', 'karyawan1', '123456', '08:00', '16:00'],
     ['emp-2', 'Karyawan 2', 'Barista', 'employee', 'karyawan2', '123456', '10:00', '18:00'],
@@ -291,10 +302,38 @@ export function requireSessionLocal(token) {
   return row;
 }
 
+function writeAuditLocal(actor, action, detail = '') {
+  try {
+    const db = getLocalDb();
+    db.prepare(
+      `INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, detail, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `aud-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      actor?.id || '',
+      actor?.name || '',
+      actor?.role || '',
+      action,
+      String(detail || ''),
+      new Date().toISOString()
+    );
+  } catch {
+    // Abaikan kegagalan audit non-kritis
+  }
+}
+
 function requireOwnerLocal(token) {
   const me = requireSessionLocal(token);
-  if (me.role !== 'owner') {
-    throw createAuthError('Akses ditolak. Fitur ini khusus untuk Owner.', 403);
+  if (me.role !== 'owner' && me.role !== 'superadmin') {
+    throw createAuthError('Akses ditolak. Fitur ini khusus untuk Owner atau Superadmin.', 403);
+  }
+  return me;
+}
+
+function requireSuperadminLocal(token) {
+  const me = requireSessionLocal(token);
+  if (me.role !== 'superadmin') {
+    throw createAuthError('Akses ditolak. Fitur ini khusus untuk Superadmin.', 403);
   }
   return me;
 }
@@ -318,7 +357,7 @@ export function loginLocal(username, password) {
     );
   }
 
-  if (emp.is_active === 0 && emp.role !== 'owner') {
+  if (emp.is_active === 0 && emp.role !== 'owner' && emp.role !== 'superadmin') {
     throw createAuthError(
       'Akun Anda sedang nonaktif. Hubungi Owner untuk mengaktifkan kembali.',
       403
@@ -333,6 +372,8 @@ export function loginLocal(username, password) {
   db.prepare(
     'INSERT INTO auth_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
   ).run(hashToken(token), emp.id, expiresAt, nowIso);
+
+  writeAuditLocal(emp, 'LOGIN', `Masuk sebagai ${emp.role} (${emp.username})`);
 
   return { token, user: sanitizeEmployee(emp) };
 }
@@ -419,14 +460,26 @@ export function fetchAllLocalData(token, monthsBack = 3) {
     cutoffMonth = cutoffDate.slice(0, 7);
   }
 
-  if (me.role === 'owner') {
+  if (me.role === 'owner' || me.role === 'superadmin') {
+    const shopView =
+      me.role === 'superadmin' || !shop
+        ? shop
+        : {
+            ...shop,
+            telegram_bot_token: '',
+            telegram_chat_id: '',
+            notify_webhook_url: '',
+          };
+    const empRows =
+      me.role === 'superadmin'
+        ? db.prepare('SELECT * FROM employees ORDER BY created_at ASC, id ASC').all()
+        : db
+            .prepare("SELECT * FROM employees WHERE role <> 'superadmin' ORDER BY created_at ASC, id ASC")
+            .all();
     return {
       currentUserId: me.id,
-      shopConfig: shop,
-      employees: db
-        .prepare('SELECT * FROM employees ORDER BY created_at ASC, id ASC')
-        .all()
-        .map(sanitizeEmployee),
+      shopConfig: shopView,
+      employees: empRows.map(sanitizeEmployee),
       attendanceRecords: cutoffDate
         ? db
             .prepare('SELECT * FROM attendance_records WHERE date_key >= ? ORDER BY clock_in_at DESC')
@@ -500,8 +553,13 @@ export function fetchAllLocalData(token, monthsBack = 3) {
 }
 
 export function saveShopConfigLocal(token, cfg) {
-  requireOwnerLocal(token);
+  const me = requireOwnerLocal(token);
   const db = getLocalDb();
+  const prev = db.prepare('SELECT telegram_bot_token, telegram_chat_id, notify_webhook_url FROM shop_config WHERE id = 1').get();
+  const tgToken = me.role === 'superadmin' ? cfg.telegram_bot_token || '' : prev?.telegram_bot_token || '';
+  const tgChat = me.role === 'superadmin' ? cfg.telegram_chat_id || '' : prev?.telegram_chat_id || '';
+  const whUrl = me.role === 'superadmin' ? cfg.notify_webhook_url || '' : prev?.notify_webhook_url || '';
+
   db.prepare(`
     INSERT INTO shop_config (
       id, shop_name, lat, lng, radius_meters, late_tolerance_minutes,
@@ -532,17 +590,21 @@ export function saveShopConfigLocal(token, cfg) {
     Number(cfg.default_transport_per_day ?? 10000),
     Number(cfg.default_overtime_per_hour ?? 8000),
     cfg.enable_browser_notif ? 1 : 0,
-    cfg.telegram_bot_token || '',
-    cfg.telegram_chat_id || '',
-    cfg.notify_webhook_url || '',
+    tgToken,
+    tgChat,
+    whUrl,
     cfg.updated_at || new Date().toISOString()
   );
+  writeAuditLocal(me, 'UPDATE_SHOP_CONFIG', 'Memperbarui pengaturan kedai');
 }
 
 export function upsertEmployeeLocal(token, emp) {
-  requireOwnerLocal(token);
+  const me = requireOwnerLocal(token);
   const db = getLocalDb();
-  const existing = db.prepare('SELECT password_hash FROM employees WHERE id = ?').get(emp.id);
+  const existing = db.prepare('SELECT password_hash, role FROM employees WHERE id = ?').get(emp.id);
+  if (me.role === 'owner' && (existing?.role === 'superadmin' || emp.role === 'superadmin')) {
+    throw createAuthError('Owner tidak dapat membuat atau mengubah akun Superadmin.', 403);
+  }
   const rawPw = String(emp.password || '').trim();
   const nextHash = rawPw
     ? hashPassword(rawPw)
@@ -597,19 +659,25 @@ export function upsertEmployeeLocal(token, emp) {
   if (emp.is_active === false) {
     db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(emp.id);
   }
+  writeAuditLocal(me, 'UPSERT_ACCOUNT', `Simpan akun ${emp.name || emp.id} (${emp.role || 'employee'})`);
 }
 
 export function deleteEmployeeLocal(token, id) {
   const me = requireOwnerLocal(token);
   if (id === me.id) {
-    throw createAuthError('Akun Owner aktif tidak dapat dihapus.', 400);
+    throw createAuthError('Akun yang sedang aktif tidak dapat dihapus.', 400);
   }
   const db = getLocalDb();
+  const target = db.prepare('SELECT name, role FROM employees WHERE id = ?').get(id);
+  if (target?.role === 'superadmin') {
+    throw createAuthError('Akun Superadmin tidak dapat dihapus.', 403);
+  }
   db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+  writeAuditLocal(me, 'DELETE_ACCOUNT', `Hapus akun ${target?.name || id}`);
 }
 
 export function upsertAttendanceLocal(token, rec) {
-  requireOwnerLocal(token);
+  const me = requireOwnerLocal(token);
   const db = getLocalDb();
   db.prepare(`
     INSERT INTO attendance_records (
@@ -643,7 +711,9 @@ export function upsertAttendanceLocal(token, rec) {
     Number(rec.late_minutes ?? 0),
     new Date().toISOString()
   );
-  return db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(rec.id);
+  const saved = db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(rec.id);
+  writeAuditLocal(me, 'UPSERT_ATTENDANCE', `Koreksi absen ${rec.id}`);
+  return saved;
 }
 
 export function recordAttendanceServerLocal(
@@ -743,9 +813,10 @@ export function recordAttendanceServerLocal(
 }
 
 export function deleteAttendanceLocal(token, id) {
-  requireOwnerLocal(token);
+  const me = requireOwnerLocal(token);
   const db = getLocalDb();
   db.prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
+  writeAuditLocal(me, 'DELETE_ATTENDANCE', `Hapus absen ${id}`);
 }
 
 export function insertLeaveLocal(token, req) {
@@ -773,9 +844,10 @@ export function insertLeaveLocal(token, req) {
 }
 
 export function updateLeaveStatusLocal(token, id, status) {
-  requireOwnerLocal(token);
+  const me = requireOwnerLocal(token);
   const db = getLocalDb();
   db.prepare('UPDATE leave_requests SET status = ? WHERE id = ?').run(status, id);
+  writeAuditLocal(me, 'UPDATE_LEAVE', `Izin ${id} -> ${status}`);
 }
 
 export function insertKasbonLocal(token, req) {
@@ -803,7 +875,7 @@ export function insertKasbonLocal(token, req) {
 }
 
 export function updateKasbonStatusLocal(token, id, status, approvedAmount = null, ownerNote = '') {
-  requireOwnerLocal(token);
+  const me = requireOwnerLocal(token);
   const db = getLocalDb();
   const existing = db.prepare('SELECT amount FROM kasbon_requests WHERE id = ?').get(id);
   const finalAmount =
@@ -820,6 +892,11 @@ export function updateKasbonStatusLocal(token, id, status, approvedAmount = null
   db.prepare(
     'UPDATE kasbon_requests SET status = ?, approved_amount = ?, owner_note = ? WHERE id = ?'
   ).run(status, finalAmount, String(ownerNote || ''), id);
+  writeAuditLocal(
+    me,
+    'UPDATE_KASBON',
+    `Kasbon ${id} -> ${status}${finalAmount !== null ? ` (Rp ${finalAmount})` : ''}`
+  );
 }
 
 export function upsertAdjustmentLocal(token, adj) {
@@ -922,7 +999,7 @@ export function saveUploadedPhotoLocal(token, dataUrl, relPath) {
 }
 
 export function cleanupOldPhotosLocal(token, days = 90) {
-  requireOwnerLocal(token);
+  const me = requireSuperadminLocal(token);
   const db = getLocalDb();
   const safeDays = Math.max(7, Number(days || 90));
   const cutoff = new Date(Date.now() - safeDays * 86400000);
@@ -957,6 +1034,8 @@ export function cleanupOldPhotosLocal(token, days = 90) {
        WHERE date_key < ? AND (clock_in_photo IS NOT NULL OR clock_out_photo IS NOT NULL)`
     )
     .run(cutoffDate);
+
+  writeAuditLocal(me, 'CLEANUP_PHOTOS', `Bersihkan foto > ${safeDays} hari (${Number(info.changes || 0)} catatan)`);
 
   return {
     cutoffDate,
@@ -994,4 +1073,104 @@ export function deletePushSubscriptionLocal(token, endpoint) {
     String(endpoint || '').trim(),
     me.id
   );
+}
+
+export function fetchSuperadminMetaLocal(token) {
+  requireSuperadminLocal(token);
+  const db = getLocalDb();
+  const nowIso = new Date().toISOString();
+  const currentHash = hashToken(token);
+
+  const count = (sql, ...args) => Number(db.prepare(sql).get(...args)?.c || 0);
+  const photosIn = count("SELECT COUNT(*) AS c FROM attendance_records WHERE clock_in_photo IS NOT NULL AND clock_in_photo <> ''");
+  const photosOut = count("SELECT COUNT(*) AS c FROM attendance_records WHERE clock_out_photo IS NOT NULL AND clock_out_photo <> ''");
+
+  const sessions = db
+    .prepare(
+      `SELECT s.token_hash, s.user_id, s.expires_at, s.created_at, e.name, e.role
+       FROM auth_sessions s JOIN employees e ON e.id = s.user_id
+       WHERE s.expires_at > ? ORDER BY s.created_at DESC`
+    )
+    .all(nowIso)
+    .map((r) => ({
+      tokenHash: r.token_hash,
+      userId: r.user_id,
+      userName: r.name,
+      userRole: r.role,
+      expiresAt: r.expires_at,
+      createdAt: r.created_at,
+      isCurrent: r.token_hash === currentHash,
+    }));
+
+  const pushDevices = db
+    .prepare(
+      `SELECT p.endpoint, p.user_id, p.user_agent, p.updated_at, e.name, e.role
+       FROM push_subscriptions p JOIN employees e ON e.id = p.user_id
+       ORDER BY p.updated_at DESC`
+    )
+    .all()
+    .map((r) => ({
+      endpoint: r.endpoint,
+      userId: r.user_id,
+      userName: r.name,
+      userRole: r.role,
+      userAgent: r.user_agent || '',
+      updatedAt: r.updated_at,
+    }));
+
+  const auditLogs = db
+    .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 150')
+    .all()
+    .map((r) => ({
+      id: r.id,
+      actorId: r.actor_id,
+      actorName: r.actor_name,
+      actorRole: r.actor_role,
+      action: r.action,
+      detail: r.detail,
+      createdAt: r.created_at,
+    }));
+
+  return {
+    stats: {
+      employeesCount: count('SELECT COUNT(*) AS c FROM employees'),
+      attendanceCount: count('SELECT COUNT(*) AS c FROM attendance_records'),
+      photosCount: photosIn + photosOut,
+      leavesCount: count('SELECT COUNT(*) AS c FROM leave_requests'),
+      kasbonsCount: count('SELECT COUNT(*) AS c FROM kasbon_requests'),
+      payslipsCount: count('SELECT COUNT(*) AS c FROM payslips'),
+      activeSessionsCount: sessions.length,
+      pushDevicesCount: pushDevices.length,
+    },
+    sessions,
+    pushDevices,
+    auditLogs,
+  };
+}
+
+export function revokeSessionLocal(token, targetHash) {
+  const me = requireSuperadminLocal(token);
+  const db = getLocalDb();
+  db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(String(targetHash || ''));
+  writeAuditLocal(me, 'REVOKE_SESSION', `Paksa logout sesi ${String(targetHash || '').slice(0, 8)}`);
+}
+
+export function adminDeletePushSubscriptionLocal(token, endpoint) {
+  const me = requireSuperadminLocal(token);
+  const db = getLocalDb();
+  db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(String(endpoint || '').trim());
+  writeAuditLocal(me, 'DELETE_PUSH_DEVICE', 'Hapus perangkat push');
+}
+
+export function resetOperationalDataLocal(token) {
+  const me = requireSuperadminLocal(token);
+  const db = getLocalDb();
+  db.exec(`
+    DELETE FROM attendance_records;
+    DELETE FROM leave_requests;
+    DELETE FROM kasbon_requests;
+    DELETE FROM payroll_adjustments;
+    DELETE FROM payslips;
+  `);
+  writeAuditLocal(me, 'RESET_DATA', 'Mereset seluruh data operasional (absen, izin, kasbon, slip gaji)');
 }

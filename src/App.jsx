@@ -64,6 +64,7 @@ import {
 import { OwnerSettings, OwnerToday } from './components/OwnerViews';
 import OwnerStaffView from './components/OwnerStaffView';
 import OwnerPayrollView from './components/OwnerPayrollView';
+import SuperadminDashboard from './components/SuperadminDashboard';
 
 const LEGACY_AUTH_SESSION_KEY = 'nara_coffe_logged_in_user_id';
 const LEGACY_APP_STATE_KEY = 'nara_coffe_attendance_v1';
@@ -425,6 +426,7 @@ export default function App() {
   const activeUser =
     state.users.find((u) => u.id === effectiveUserId) || state.users[0];
   const isOwner = activeUser.role === 'owner';
+  const isSuperadmin = activeUser.role === 'superadmin';
 
   const todayKey = getTodayKey();
   const todayRecord = state.records.find(
@@ -739,9 +741,9 @@ export default function App() {
       photoUrl: storedAvatar,
     };
     setState((prev) => {
-      const owners = prev.users.filter((u) => u.role === 'owner');
+      const admins = prev.users.filter((u) => u.role === 'owner' || u.role === 'superadmin');
       const emps = prev.users.filter((u) => u.role === 'employee');
-      return { ...prev, users: [...emps, newEmp, ...owners] };
+      return { ...prev, users: [...emps, newEmp, ...admins] };
     });
     try {
       await dbUpsertEmployee(newEmp);
@@ -954,6 +956,30 @@ export default function App() {
 
   const isBrandedHome = activeTab === 'home';
 
+  if (isSuperadmin) {
+    return (
+      <SuperadminDashboard
+        activeUser={activeUser}
+        state={state}
+        toast={toast}
+        onShowToast={showToast}
+        onSyncAll={syncFromSupabase}
+        onLogout={handleLogout}
+        onSaveShopConfig={handleSaveShopConfig}
+        onAddEmployee={handleAddEmployee}
+        onUpdateEmployee={handleUpdateEmployee}
+        onToggleEmployeeActive={handleToggleEmployeeActive}
+        onDeleteEmployee={handleDeleteEmployee}
+        onUpdateLeaveStatus={handleUpdateLeaveStatus}
+        onUpdateKasbonStatus={handleUpdateKasbonStatus}
+        onManualAttendance={handleManualAttendance}
+        onDeleteAttendance={handleDeleteAttendance}
+        onSaveAdjustment={handleSaveAdjustment}
+        onPublishPayslip={handlePublishPayslip}
+      />
+    );
+  }
+
   return (
     <div className="app-shell mx-auto w-full max-w-md sm:my-4 sm:min-h-[calc(100dvh-2rem)] sm:rounded-[28px] sm:border sm:border-[var(--border-subtle)] sm:shadow-xl flex flex-col relative overflow-x-clip">
       {/* Top App Bar */}
@@ -1121,12 +1147,6 @@ export default function App() {
                 isActive: true,
               });
             }}
-            onCleanupOldPhotos={async (days = 90) => {
-              const res = await dbCleanupOldPhotos(days);
-              await syncFromSupabase({ silent: true });
-              return res;
-            }}
-            onResetAllData={handleResetAllData}
           />
         )}
       </main>

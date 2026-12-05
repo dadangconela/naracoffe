@@ -1513,8 +1513,6 @@ export function OwnerSettings({
   shopConfig,
   onSaveShopConfig,
   onUpdateOwnerAccount,
-  onCleanupOldPhotos,
-  onResetAllData,
 }) {
   const [ownerName, setOwnerName] = useState(ownerUser?.name || 'Owner');
   const [ownerUsername, setOwnerUsername] = useState(ownerUser?.username || 'owner');
@@ -1525,8 +1523,6 @@ export function OwnerSettings({
   const [ownerError, setOwnerError] = useState('');
   const [ownerSaved, setOwnerSaved] = useState('');
 
-  const [cleaningPhotos, setCleaningPhotos] = useState(false);
-  const [cleanupStatus, setCleanupStatus] = useState('');
   const [latInput, setLatInput] = useState(
     shopConfig.lat !== null && shopConfig.lat !== undefined ? String(shopConfig.lat) : ''
   );
@@ -1543,9 +1539,6 @@ export function OwnerSettings({
   const [enableBrowserNotif, setEnableBrowserNotif] = useState(
     Boolean(shopConfig.enableBrowserNotif)
   );
-  const [tgToken, setTgToken] = useState(shopConfig.telegramBotToken || '');
-  const [tgChatId, setTgChatId] = useState(shopConfig.telegramChatId || '');
-  const [webhookUrl, setWebhookUrl] = useState(shopConfig.notifyWebhookUrl || '');
   const [notifStatus, setNotifStatus] = useState('');
   const [notifTesting, setNotifTesting] = useState(false);
 
@@ -1596,27 +1589,12 @@ export function OwnerSettings({
     }
   };
 
-  const handleSaveNotifConfig = (e) => {
-    e.preventDefault();
-    onSaveShopConfig({
-      ...shopConfig,
-      enableBrowserNotif,
-      telegramBotToken: tgToken.trim(),
-      telegramChatId: tgChatId.trim(),
-      notifyWebhookUrl: webhookUrl.trim(),
-    });
-    setNotifStatus('Pengaturan notifikasi Owner tersimpan.');
-  };
-
   const handleTestNotif = async () => {
     setNotifTesting(true);
     setNotifStatus('');
     const testCfg = {
       ...shopConfig,
       enableBrowserNotif,
-      telegramBotToken: tgToken.trim(),
-      telegramChatId: tgChatId.trim(),
-      notifyWebhookUrl: webhookUrl.trim(),
     };
     const channels = await dispatchOwnerNotification(testCfg, {
       title: `${shopConfig.shopName} | Tes Notifikasi`,
@@ -2073,10 +2051,7 @@ export function OwnerSettings({
       </form>
 
       {/* Notifikasi Otomatis ke HP Owner */}
-      <form
-        onSubmit={handleSaveNotifConfig}
-        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-4"
-      >
+      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-4">
         <div>
           <h2 className="text-sm font-bold text-[var(--ink-primary)]">
             Notifikasi Otomatis ke Owner
@@ -2111,140 +2086,24 @@ export function OwnerSettings({
           </button>
         </div>
 
-        <div className="ticket-divider pt-3 space-y-3">
-          <p className="text-xs font-bold text-[var(--ink-secondary)]">
-            Kirim ke Telegram / Webhook (Opsional, tetap masuk meski app ditutup)
-          </p>
-          <div className="space-y-1">
-            <label htmlFor="tg-token" className="block text-xs font-semibold text-[var(--ink-primary)]">
-              Telegram Bot Token
-            </label>
-            <input
-              id="tg-token"
-              type="password"
-              value={tgToken}
-              onChange={(e) => setTgToken(e.target.value)}
-              placeholder="123456:ABC-DEF... (dari @BotFather)"
-              className="w-full min-h-11 rounded-xl border border-[var(--border-control)] px-3 text-xs text-[var(--ink-primary)]"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="tg-chat" className="block text-xs font-semibold text-[var(--ink-primary)]">
-              Telegram Chat ID Owner
-            </label>
-            <input
-              id="tg-chat"
-              type="text"
-              inputMode="numeric"
-              value={tgChatId}
-              onChange={(e) => setTgChatId(e.target.value)}
-              placeholder="Contoh: 987654321"
-              className="w-full min-h-11 rounded-xl border border-[var(--border-control)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="notif-webhook" className="block text-xs font-semibold text-[var(--ink-primary)]">
-              Webhook URL (n8n / Fonnte WA / Discord)
-            </label>
-            <input
-              id="notif-webhook"
-              type="url"
-              value={webhookUrl}
-              onChange={(e) => setWebhookUrl(e.target.value)}
-              placeholder="https://..."
-              className="w-full min-h-11 rounded-xl border border-[var(--border-control)] px-3 text-xs text-[var(--ink-primary)]"
-            />
-          </div>
-        </div>
-
         {notifStatus && (
           <p role="status" className="rounded-xl bg-[var(--brand-green-soft)] px-3 py-2 text-xs font-semibold text-[var(--brand-green)]">
             {notifStatus}
           </p>
         )}
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={handleTestNotif}
-            disabled={notifTesting}
-            className="press-feedback min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-2.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)] disabled:opacity-50"
-          >
-            {notifTesting ? 'Mengirim...' : 'Tes Notifikasi'}
-          </button>
-          <button
-            type="submit"
-            className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2.5 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
-          >
-            Simpan Notifikasi
-          </button>
-        </div>
-      </form>
-
-      {/* Retensi Foto Selfie (Hemat Kuota Storage 1 GB) */}
-      {onCleanupOldPhotos && (
-        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-[var(--ink-primary)]">
-                Hemat Storage Foto Selfie
-              </p>
-              <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                Hapus file foto absen lebih dari 90 hari. Jam masuk, pulang, dan slip gaji tetap tersimpan permanen.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={cleaningPhotos}
-              onClick={async () => {
-                setCleaningPhotos(true);
-                setCleanupStatus('');
-                try {
-                  const res = await onCleanupOldPhotos(90);
-                  setCleanupStatus(
-                    res.recordsCleaned > 0
-                      ? `${res.recordsCleaned} catatan dibersihkan (${res.filesDeleted || 0} file foto dihapus).`
-                      : 'Tidak ada foto yang lebih tua dari 90 hari.'
-                  );
-                } catch (err) {
-                  setCleanupStatus(err?.message || 'Gagal membersihkan foto lama.');
-                } finally {
-                  setCleaningPhotos(false);
-                }
-              }}
-              className="press-feedback min-h-11 shrink-0 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3.5 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)] disabled:opacity-50"
-            >
-              {cleaningPhotos ? 'Menghapus...' : 'Bersihkan >90 Hr'}
-            </button>
-          </div>
-          {cleanupStatus && (
-            <p
-              role="status"
-              className="rounded-xl bg-[var(--brand-green-soft)] px-3 py-2 text-xs font-semibold text-[var(--brand-green)]"
-            >
-              {cleanupStatus}
-            </p>
-          )}
-        </section>
-      )}
-
-      {/* Reset Data Lokal */}
-      <section className="rounded-2xl border border-[var(--danger)]/30 bg-[var(--surface-white)] p-4 flex items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-bold text-[var(--ink-primary)]">
-            Bersihkan Data Uji Coba
-          </p>
-          <p className="text-xs text-[var(--ink-secondary)]">
-            Mengembalikan data lokal (absen, izin, slip gaji) ke kondisi awal.
-          </p>
-        </div>
         <button
           type="button"
-          onClick={onResetAllData}
-          className="press-feedback min-h-11 shrink-0 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3.5 py-2 text-xs font-bold text-[var(--danger)]"
+          onClick={handleTestNotif}
+          disabled={notifTesting}
+          className="press-feedback w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-2.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)] disabled:opacity-50"
         >
-          Reset
+          {notifTesting ? 'Mengirim...' : 'Tes Notifikasi HP'}
         </button>
+
+        <p className="text-[11px] text-[var(--ink-secondary)]">
+          Pengaturan lanjutan (Telegram, Webhook, Retensi Foto, Backup, dan Reset Data) dikelola melalui Konsol Superadmin versi desktop.
+        </p>
       </section>
     </div>
   );

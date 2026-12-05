@@ -101,12 +101,12 @@ Deno.serve(async (req) => {
       const { data: owners } = await admin
         .from('employees')
         .select('id')
-        .eq('role', 'owner')
+        .in('role', ['owner', 'superadmin'])
         .eq('is_active', true);
       targetUserIds = (owners || []).map((o) => o.id);
     } else if (target === 'user') {
-      if (caller.role !== 'owner') {
-        return jsonResponse({ error: 'Hanya Owner yang dapat mengirim push ke karyawan.' }, 403);
+      if (caller.role !== 'owner' && caller.role !== 'superadmin') {
+        return jsonResponse({ error: 'Hanya Owner atau Superadmin yang dapat mengirim push ke karyawan.' }, 403);
       }
       if (!targetUserId) {
         return jsonResponse({ error: 'targetUserId wajib diisi.' }, 400);

@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadEnv } from 'vite';
 import {
+  adminDeletePushSubscriptionLocal,
   cleanupOldPhotosLocal,
   deleteAttendanceLocal,
   deleteEmployeeLocal,
   deletePushSubscriptionLocal,
   fetchAllLocalData,
+  fetchSuperadminMetaLocal,
   getLocalDb,
   getLocalDbPaths,
   insertKasbonLocal,
@@ -15,6 +17,8 @@ import {
   logoutLocal,
   recordAttendanceServerLocal,
   requireSessionLocal,
+  resetOperationalDataLocal,
+  revokeSessionLocal,
   savePushSubscriptionLocal,
   saveShopConfigLocal,
   saveUploadedPhotoLocal,
@@ -160,6 +164,28 @@ export function localDbPlugin() {
           if (req.method === 'DELETE' && pathname === '/api/local-db/push-subscriptions') {
             const body = await readJsonBody(req);
             deletePushSubscriptionLocal(token, body.endpoint);
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (req.method === 'GET' && pathname === '/api/local-db/superadmin/meta') {
+            return sendJson(res, 200, fetchSuperadminMetaLocal(token));
+          }
+
+          if (req.method === 'POST' && pathname === '/api/local-db/superadmin/revoke-session') {
+            const body = await readJsonBody(req);
+            revokeSessionLocal(token, body.tokenHash);
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/local-db/superadmin/delete-push') {
+            const body = await readJsonBody(req);
+            adminDeletePushSubscriptionLocal(token, body.endpoint);
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/local-db/superadmin/reset-data') {
+            resetOperationalDataLocal(token);
+            broadcast('sync', { kind: 'reset' });
             return sendJson(res, 200, { ok: true });
           }
 

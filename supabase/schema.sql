@@ -24,12 +24,12 @@ create table if not exists public.shop_config (
   updated_at timestamptz not null default now()
 );
 
--- 2. Daftar Karyawan & Owner (password disimpan sebagai bcrypt hash)
+-- 2. Daftar Karyawan, Owner & Superadmin (password disimpan sebagai bcrypt hash)
 create table if not exists public.employees (
   id text primary key,
   name text not null,
   position text not null default 'Barista',
-  role text not null check (role in ('employee', 'owner')) default 'employee',
+  role text not null check (role in ('employee', 'owner', 'superadmin')) default 'employee',
   username text unique,
   password_hash text,
   shift_start text not null default '08:00',
@@ -46,6 +46,16 @@ create table if not exists public.employees (
   join_date text default '',
   created_at timestamptz not null default now()
 );
+
+-- Migrasi aman constraint role agar mendukung 'superadmin' pada database lama
+do $$
+begin
+  alter table public.employees drop constraint if exists employees_role_check;
+  alter table public.employees
+    add constraint employees_role_check check (role in ('employee', 'owner', 'superadmin'));
+exception when others then
+  null;
+end $$;
 
 -- Migrasi aman jika database lama masih punya kolom plaintext `password`
 do $$
@@ -91,6 +101,20 @@ create table if not exists public.push_subscriptions (
 
 create index if not exists idx_push_subscriptions_user
   on public.push_subscriptions(user_id);
+
+-- 2d. Audit Log Aktivitas Sensitif (khusus Superadmin)
+create table if not exists public.audit_logs (
+  id text primary key,
+  actor_id text,
+  actor_name text not null default '',
+  actor_role text not null default '',
+  action text not null,
+  detail text default '',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_audit_logs_created
+  on public.audit_logs(created_at desc);
 
 -- 3. Catatan Absensi Harian
 create table if not exists public.attendance_records (
@@ -182,6 +206,7 @@ on conflict (id) do nothing;
 
 insert into public.employees (id, name, position, role, username, password_hash, shift_start, shift_end)
 values
+  ('superadmin-1', 'Superadmin', 'Administrator Sistem', 'superadmin', 'superadmin', crypt('superadmin123', gen_salt('bf', 10)), '08:00', '22:00'),
   ('owner-1', 'Owner', 'Pemilik Kedai', 'owner', 'owner', crypt('owner123', gen_salt('bf', 10)), '08:00', '22:00'),
   ('emp-1', 'Karyawan 1', 'Barista', 'employee', 'karyawan1', crypt('123456', gen_salt('bf', 10)), '08:00', '16:00'),
   ('emp-2', 'Karyawan 2', 'Barista', 'employee', 'karyawan2', crypt('123456', gen_salt('bf', 10)), '10:00', '18:00'),
@@ -202,6 +227,7 @@ alter table public.shop_config enable row level security;
 alter table public.employees enable row level security;
 alter table public.auth_sessions enable row level security;
 alter table public.push_subscriptions enable row level security;
+alter table public.audit_logs enable row level security;
 alter table public.attendance_records enable row level security;
 alter table public.leave_requests enable row level security;
 alter table public.kasbon_requests enable row level security;
@@ -361,6 +387,34 @@ $$;
 
 revoke all on function public._nara_notify_owner(text, text) from public, anon, authenticated;
 
+create or replace function public._nara_write_audit(
+  p_actor public.employees,
+  p_action text,
+  p_detail text default ''
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  insert into public.audit_logs (id, actor_id, actor_name, actor_role, action, detail, created_at)
+  values (
+    'aud-' || extract(epoch from now())::bigint::text || '-' || substr(encode(gen_random_bytes(4), 'hex'), 1, 6),
+    p_actor.id,
+    coalesce(p_actor.name, ''),
+    coalesce(p_actor.role, ''),
+    p_action,
+    coalesce(p_detail, ''),
+    now()
+  );
+exception when others then
+  null;
+end;
+$$;
+
+revoke all on function public._nara_write_audit(public.employees, text, text) from public, anon, authenticated;
+
 -- 11. RPC Autentikasi (Login & Logout)
 create or replace function public.nara_login(p_username text, p_password text)
 returns jsonb
@@ -386,7 +440,7 @@ begin
     raise exception 'Username atau password salah. Periksa kembali data login Anda.';
   end if;
 
-  if v_emp.is_active = false and v_emp.role <> 'owner' then
+  if v_emp.is_active = false and v_emp.role not in ('owner', 'superadmin') then
     raise exception 'Akun Anda sedang nonaktif. Hubungi Owner untuk mengaktifkan kembali.';
   end if;
 
@@ -398,6 +452,8 @@ begin
 
   insert into public.auth_sessions (token_hash, user_id, expires_at)
   values (v_hash, v_emp.id, now() + interval '30 days');
+
+  perform public._nara_write_audit(v_emp, 'LOGIN', 'Masuk sebagai ' || v_emp.role || ' (' || v_emp.username || ')');
 
   return jsonb_build_object(
     'token', v_token,
@@ -442,14 +498,33 @@ begin
     v_cutoff_month := left(v_cutoff_date, 7);
   end if;
 
-  if v_me.role = 'owner' then
-    v_shop_json := to_jsonb(v_shop);
+  if v_me.role in ('owner', 'superadmin') then
+    v_shop_json := case
+      when v_me.role = 'superadmin' then to_jsonb(v_shop)
+      else jsonb_build_object(
+        'id', v_shop.id,
+        'shop_name', v_shop.shop_name,
+        'lat', v_shop.lat,
+        'lng', v_shop.lng,
+        'radius_meters', v_shop.radius_meters,
+        'late_tolerance_minutes', v_shop.late_tolerance_minutes,
+        'default_base_salary', v_shop.default_base_salary,
+        'default_transport_per_day', v_shop.default_transport_per_day,
+        'default_overtime_per_hour', v_shop.default_overtime_per_hour,
+        'enable_browser_notif', v_shop.enable_browser_notif,
+        'telegram_bot_token', '',
+        'telegram_chat_id', '',
+        'notify_webhook_url', ''
+      )
+    end;
+
     return jsonb_build_object(
       'currentUserId', v_me.id,
       'shopConfig', v_shop_json,
       'employees', coalesce((
         select jsonb_agg(public._nara_emp_public_json(e) order by e.created_at asc, e.id asc)
         from public.employees e
+        where v_me.role = 'superadmin' or e.role <> 'superadmin'
       ), '[]'::jsonb),
       'attendanceRecords', coalesce((
         select jsonb_agg(to_jsonb(r) order by r.clock_in_at desc)
@@ -539,8 +614,8 @@ as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat mengubah pengaturan kedai.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat mengubah pengaturan kedai.' using errcode = '42501';
   end if;
 
   insert into public.shop_config (
@@ -573,10 +648,13 @@ begin
     default_transport_per_day = excluded.default_transport_per_day,
     default_overtime_per_hour = excluded.default_overtime_per_hour,
     enable_browser_notif = excluded.enable_browser_notif,
-    telegram_bot_token = excluded.telegram_bot_token,
-    telegram_chat_id = excluded.telegram_chat_id,
-    notify_webhook_url = excluded.notify_webhook_url,
+    -- Hanya Superadmin yang boleh mengubah Telegram/Webhook; Owner mempertahankan nilai lama
+    telegram_bot_token = case when v_me.role = 'superadmin' then excluded.telegram_bot_token else public.shop_config.telegram_bot_token end,
+    telegram_chat_id = case when v_me.role = 'superadmin' then excluded.telegram_chat_id else public.shop_config.telegram_chat_id end,
+    notify_webhook_url = case when v_me.role = 'superadmin' then excluded.notify_webhook_url else public.shop_config.notify_webhook_url end,
     updated_at = now();
+
+  perform public._nara_write_audit(v_me, 'UPDATE_SHOP_CONFIG', 'Memperbarui pengaturan kedai');
 end;
 $$;
 
@@ -591,9 +669,18 @@ declare
   v_me public.employees := public._nara_require_session(p_token);
   v_raw_pw text := trim(coalesce(p_payload->>'password', ''));
   v_new_hash text;
+  v_existing_role text;
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat mengelola data karyawan.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat mengelola data karyawan.' using errcode = '42501';
+  end if;
+
+  select role into v_existing_role from public.employees where id = p_payload->>'id';
+  if v_me.role = 'owner' and (
+    coalesce(v_existing_role, '') = 'superadmin' or
+    coalesce(p_payload->>'role', 'employee') = 'superadmin'
+  ) then
+    raise exception 'Owner tidak dapat membuat atau mengubah akun Superadmin.' using errcode = '42501';
   end if;
 
   if v_raw_pw <> '' then
@@ -647,6 +734,12 @@ begin
   if coalesce((p_payload->>'is_active')::boolean, true) = false then
     delete from public.auth_sessions where user_id = p_payload->>'id';
   end if;
+
+  perform public._nara_write_audit(
+    v_me,
+    'UPSERT_ACCOUNT',
+    'Simpan akun ' || coalesce(p_payload->>'name', p_payload->>'id') || ' (' || coalesce(p_payload->>'role', 'employee') || ')'
+  );
 end;
 $$;
 
@@ -658,14 +751,20 @@ set search_path = public, extensions
 as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
+  v_target public.employees;
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat menghapus karyawan.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat menghapus karyawan.' using errcode = '42501';
   end if;
   if p_emp_id = v_me.id then
-    raise exception 'Akun Owner aktif tidak dapat dihapus.';
+    raise exception 'Akun yang sedang aktif tidak dapat dihapus.';
+  end if;
+  select * into v_target from public.employees where id = p_emp_id;
+  if v_target.role = 'superadmin' then
+    raise exception 'Akun Superadmin tidak dapat dihapus.' using errcode = '42501';
   end if;
   delete from public.employees where id = p_emp_id;
+  perform public._nara_write_audit(v_me, 'DELETE_ACCOUNT', 'Hapus akun ' || coalesce(v_target.name, p_emp_id));
 end;
 $$;
 
@@ -762,8 +861,8 @@ as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat melakukan koreksi absen manual.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat melakukan koreksi absen manual.' using errcode = '42501';
   end if;
 
   insert into public.attendance_records (
@@ -793,6 +892,12 @@ begin
     gps_accuracy = excluded.gps_accuracy,
     gps_flag = excluded.gps_flag,
     late_minutes = excluded.late_minutes;
+
+  perform public._nara_write_audit(
+    v_me,
+    'UPSERT_ATTENDANCE',
+    'Koreksi absen ' || coalesce(p_payload->>'id', '')
+  );
 end;
 $$;
 
@@ -805,10 +910,11 @@ as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat menghapus catatan absen.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat menghapus catatan absen.' using errcode = '42501';
   end if;
   delete from public.attendance_records where id = p_rec_id;
+  perform public._nara_write_audit(v_me, 'DELETE_ATTENDANCE', 'Hapus absen ' || p_rec_id);
 end;
 $$;
 
@@ -849,10 +955,11 @@ as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat memproses pengajuan izin.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat memproses pengajuan izin.' using errcode = '42501';
   end if;
   update public.leave_requests set status = p_status where id = p_id;
+  perform public._nara_write_audit(v_me, 'UPDATE_LEAVE', 'Izin ' || p_id || ' -> ' || p_status);
 end;
 $$;
 
@@ -900,8 +1007,8 @@ declare
   v_orig_amount integer;
   v_final_amount integer;
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat memproses pengajuan kasbon.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat memproses pengajuan kasbon.' using errcode = '42501';
   end if;
 
   select amount into v_orig_amount from public.kasbon_requests where id = p_id;
@@ -918,6 +1025,13 @@ begin
     approved_amount = v_final_amount,
     owner_note = coalesce(p_owner_note, '')
   where id = p_id;
+
+  perform public._nara_write_audit(
+    v_me,
+    'UPDATE_KASBON',
+    'Kasbon ' || p_id || ' -> ' || p_status ||
+      case when v_final_amount is not null then ' (Rp ' || v_final_amount::text || ')' else '' end
+  );
 end;
 $$;
 
@@ -930,8 +1044,8 @@ as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat mengubah penyesuaian gaji.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat mengubah penyesuaian gaji.' using errcode = '42501';
   end if;
 
   insert into public.payroll_adjustments (
@@ -966,8 +1080,8 @@ as $$
 declare
   v_me public.employees := public._nara_require_session(p_token);
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat menerbitkan slip gaji.' using errcode = '42501';
+  if v_me.role not in ('owner', 'superadmin') then
+    raise exception 'Hanya Owner atau Superadmin yang dapat menerbitkan slip gaji.' using errcode = '42501';
   end if;
 
   insert into public.payslips (
@@ -1031,8 +1145,8 @@ declare
   v_urls text[] := '{}';
   v_updated integer := 0;
 begin
-  if v_me.role <> 'owner' then
-    raise exception 'Hanya Owner yang dapat membersihkan foto lama.' using errcode = '42501';
+  if v_me.role <> 'superadmin' then
+    raise exception 'Hanya Superadmin yang dapat membersihkan foto lama.' using errcode = '42501';
   end if;
 
   select coalesce(array_agg(u), '{}') into v_urls
@@ -1050,6 +1164,7 @@ begin
     and (clock_in_photo is not null or clock_out_photo is not null);
 
   get diagnostics v_updated = row_count;
+  perform public._nara_write_audit(v_me, 'CLEANUP_PHOTOS', 'Bersihkan foto > ' || v_days || ' hari (' || v_updated || ' catatan)');
 
   return jsonb_build_object(
     'cutoffDate', v_cutoff,
@@ -1109,6 +1224,133 @@ begin
 end;
 $$;
 
+-- 19. RPC Khusus Superadmin (Metadata Sistem, Sesi Aktif, Push Devices, Audit Log, Reset)
+create or replace function public.nara_fetch_superadmin_meta(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+  v_current_hash text := encode(digest(p_token, 'sha256'), 'hex');
+begin
+  if v_me.role <> 'superadmin' then
+    raise exception 'Hanya Superadmin yang dapat mengakses data sistem.' using errcode = '42501';
+  end if;
+
+  return jsonb_build_object(
+    'stats', jsonb_build_object(
+      'employeesCount', (select count(*) from public.employees),
+      'attendanceCount', (select count(*) from public.attendance_records),
+      'photosCount', (
+        select count(*) filter (where clock_in_photo is not null and clock_in_photo <> '') +
+               count(*) filter (where clock_out_photo is not null and clock_out_photo <> '')
+        from public.attendance_records
+      ),
+      'leavesCount', (select count(*) from public.leave_requests),
+      'kasbonsCount', (select count(*) from public.kasbon_requests),
+      'payslipsCount', (select count(*) from public.payslips),
+      'activeSessionsCount', (select count(*) from public.auth_sessions where expires_at > now()),
+      'pushDevicesCount', (select count(*) from public.push_subscriptions)
+    ),
+    'sessions', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'tokenHash', s.token_hash,
+        'userId', s.user_id,
+        'userName', e.name,
+        'userRole', e.role,
+        'expiresAt', s.expires_at,
+        'createdAt', s.created_at,
+        'isCurrent', (s.token_hash = v_current_hash)
+      ) order by s.created_at desc)
+      from public.auth_sessions s
+      join public.employees e on e.id = s.user_id
+      where s.expires_at > now()
+    ), '[]'::jsonb),
+    'pushDevices', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'endpoint', p.endpoint,
+        'userId', p.user_id,
+        'userName', e.name,
+        'userRole', e.role,
+        'userAgent', p.user_agent,
+        'updatedAt', p.updated_at
+      ) order by p.updated_at desc)
+      from public.push_subscriptions p
+      join public.employees e on e.id = p.user_id
+    ), '[]'::jsonb),
+    'auditLogs', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', a.id,
+        'actorId', a.actor_id,
+        'actorName', a.actor_name,
+        'actorRole', a.actor_role,
+        'action', a.action,
+        'detail', a.detail,
+        'createdAt', a.created_at
+      ) order by a.created_at desc)
+      from (select * from public.audit_logs order by created_at desc limit 150) a
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+create or replace function public.nara_revoke_session(p_token text, p_target_hash text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'superadmin' then
+    raise exception 'Hanya Superadmin yang dapat mencabut sesi.' using errcode = '42501';
+  end if;
+  delete from public.auth_sessions where token_hash = p_target_hash;
+  perform public._nara_write_audit(v_me, 'REVOKE_SESSION', 'Paksa logout sesi ' || left(coalesce(p_target_hash, ''), 8));
+end;
+$$;
+
+create or replace function public.nara_admin_delete_push_subscription(p_token text, p_endpoint text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'superadmin' then
+    raise exception 'Hanya Superadmin yang dapat menghapus perangkat push.' using errcode = '42501';
+  end if;
+  delete from public.push_subscriptions where endpoint = trim(coalesce(p_endpoint, ''));
+  perform public._nara_write_audit(v_me, 'DELETE_PUSH_DEVICE', 'Hapus perangkat push');
+end;
+$$;
+
+create or replace function public.nara_reset_operational_data(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'superadmin' then
+    raise exception 'Hanya Superadmin yang dapat mereset data operasional.' using errcode = '42501';
+  end if;
+  delete from public.attendance_records;
+  delete from public.leave_requests;
+  delete from public.kasbon_requests;
+  delete from public.payroll_adjustments;
+  delete from public.payslips;
+  perform public._nara_write_audit(v_me, 'RESET_DATA', 'Mereset seluruh data operasional (absen, izin, kasbon, slip gaji)');
+end;
+$$;
+
 -- Izinkan eksekusi hanya untuk fungsi RPC publik yang terverifikasi
 grant usage on schema public to anon, authenticated;
 grant execute on function public.nara_login(text, text) to anon, authenticated;
@@ -1129,6 +1371,10 @@ grant execute on function public.nara_upsert_payslip(text, jsonb) to anon, authe
 grant execute on function public.nara_cleanup_old_photos(text, integer) to anon, authenticated;
 grant execute on function public.nara_save_push_subscription(text, text, text, text, text) to anon, authenticated;
 grant execute on function public.nara_delete_push_subscription(text, text) to anon, authenticated;
+grant execute on function public.nara_fetch_superadmin_meta(text) to anon, authenticated;
+grant execute on function public.nara_revoke_session(text, text) to anon, authenticated;
+grant execute on function public.nara_admin_delete_push_subscription(text, text) to anon, authenticated;
+grant execute on function public.nara_reset_operational_data(text) to anon, authenticated;
 
 -- Hapus fungsi RPC lama yang tidak memverifikasi sesi atau signature lama
 drop function if exists public.record_attendance_server(text, text, text, integer, integer, text);

@@ -5,7 +5,7 @@
 ## Brand Identity
 - **Name:** Nara Coffe
 - **Logo:** `public/logo.png` (circular white emblem with deep forest green ring and bright leaf-green coffee bean mark).
-- **Audience:** 3 shop employees (daily fast clock-in/clock-out on personal phones) and 1 shop owner (daily presence check, monthly hours recap, shift & GPS radius settings).
+- **Audience:** 3 shop employees (daily fast clock-in/clock-out on personal phones), 1 shop owner (daily mobile presence check, monthly hours recap, kasbon/leave approval, shift & GPS radius settings), and 1 superadmin (full-width desktop admin console for deeper analytics, account & session security, notification integrations, backups, storage retention, and audit logs).
 - **Tone:** Warm, calm, direct, practical. No corporate jargon, no buzzwords, no decorative emoji.
 
 ## Dials
@@ -40,6 +40,9 @@
   - Fixed bottom navigation bar (3 destinations per role) with reserved bottom scroll padding so content is never covered.
   - On desktop/tablet viewports, centers cleanly inside a responsive mobile-app container (with an optional clear role switcher in the top bar for testing Owner vs. Employee).
   - Minimum `44x44px` touch targets with clear spacing between adjacent controls.
+- **Desktop Superadmin Console:**
+  - Full-width layout (`min-h-[100dvh]`) using the same warm cream canvas (`#F7F3EC`), crisp white panels (`#FFFFFF`), and deep espresso sidebar (`#231A14`) with Nara Forest Green (`#0E6B21`) active state.
+  - Collapses cleanly into a slide-over drawer with a labeled `Menu` button on tablet/mobile viewports.
 - **Honest Data (R-17, R-23, R-38):**
   - Default profiles use honest editable labels (`Karyawan 1`, `Karyawan 2`, `Karyawan 3`, `Owner`), never invented realistic names.
   - Attendance logs start empty with a clear empty state explaining how to record the first clock-in, and persist locally in `localStorage`.

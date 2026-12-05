@@ -807,3 +807,55 @@ export async function dbSendWebPush({ target, targetUserId, title, body, tag, ur
     };
   }
 }
+
+export async function dbFetchSuperadminMeta() {
+  if (isLocalDbEnabled) {
+    return localApi('/superadmin/meta');
+  }
+  if (!isSupabaseConfigured || !supabase) return null;
+  return supabaseRpc('nara_fetch_superadmin_meta', {
+    p_token: getSessionToken(),
+  });
+}
+
+export async function dbRevokeSession(tokenHash) {
+  if (isLocalDbEnabled) {
+    await localApi('/superadmin/revoke-session', {
+      method: 'POST',
+      body: JSON.stringify({ tokenHash }),
+    });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_revoke_session', {
+    p_token: getSessionToken(),
+    p_target_hash: tokenHash,
+  });
+}
+
+export async function dbAdminDeletePushSubscription(endpoint) {
+  if (isLocalDbEnabled) {
+    await localApi('/superadmin/delete-push', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint }),
+    });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_admin_delete_push_subscription', {
+    p_token: getSessionToken(),
+    p_endpoint: endpoint,
+  });
+}
+
+export async function dbResetOperationalData() {
+  if (isLocalDbEnabled) {
+    await localApi('/superadmin/reset-data', { method: 'POST', body: '{}' });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_reset_operational_data', {
+    p_token: getSessionToken(),
+  });
+  emitRealtimeSignal('reset');
+}
