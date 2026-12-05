@@ -69,7 +69,14 @@ Deno.serve(async (req) => {
       .maybeSingle();
 
     if (sessErr || !sessionRow) {
-      return jsonResponse({ error: 'Sesi tidak valid atau kedaluwarsa.' }, 401);
+      const detail = sessErr
+        ? `db_error: ${sessErr.message} (${sessErr.code || ''})`
+        : `session_not_found (hash_prefix=${tokenHash.slice(0, 8)})`;
+      console.error('[send-push] auth failed:', detail);
+      return jsonResponse(
+        { error: `Sesi tidak valid atau kedaluwarsa (${detail}).` },
+        401
+      );
     }
 
     const { data: caller } = await admin

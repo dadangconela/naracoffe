@@ -774,10 +774,19 @@ export async function dbSendWebPush({ target, targetUserId, title, body, tag }) 
       },
     });
     if (error) {
+      let detail = error.message || 'Edge Function send-push menolak permintaan.';
+      try {
+        if (error.context && typeof error.context.json === 'function') {
+          const errBody = await error.context.json();
+          if (errBody?.error) detail = errBody.error;
+        }
+      } catch {
+        // abaikan jika body bukan JSON
+      }
       return {
         ok: false,
         sent: 0,
-        error: error.message || 'Edge Function send-push menolak permintaan.',
+        error: detail,
       };
     }
     return data || { ok: true, sent: 0 };
