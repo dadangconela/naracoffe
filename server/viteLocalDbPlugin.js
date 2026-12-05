@@ -105,10 +105,7 @@ export function localDbPlugin() {
           }
 
           if (req.method === 'GET' && pathname === '/api/local-db/events') {
-            const me = requireSessionLocal(token);
-            if (me.role !== 'owner') {
-              return sendJson(res, 403, { error: 'Stream realtime khusus Owner.' });
-            }
+            requireSessionLocal(token);
             res.writeHead(200, {
               'Content-Type': 'text/event-stream',
               'Cache-Control': 'no-cache',
@@ -173,27 +170,28 @@ export function localDbPlugin() {
           if (req.method === 'POST' && pathname === '/api/local-db/attendance') {
             const body = await readJsonBody(req);
             const saved = upsertAttendanceLocal(token, body);
-            if (saved) broadcast('attendance', { record: saved, eventType: 'UPSERT' });
+            if (saved) broadcast('sync', { kind: 'attendance' });
             return sendJson(res, 200, { ok: true, record: saved });
           }
 
           if (req.method === 'POST' && pathname === '/api/local-db/attendance/record-server') {
             const body = await readJsonBody(req);
             const saved = recordAttendanceServerLocal(token, body);
-            if (saved) broadcast('attendance', { record: saved, eventType: 'UPSERT' });
+            if (saved) broadcast('sync', { kind: 'attendance' });
             return sendJson(res, 200, { ok: true, record: saved });
           }
 
           if (req.method === 'DELETE' && pathname.startsWith('/api/local-db/attendance/')) {
             const id = decodeURIComponent(pathname.slice('/api/local-db/attendance/'.length));
             deleteAttendanceLocal(token, id);
+            broadcast('sync', { kind: 'attendance' });
             return sendJson(res, 200, { ok: true });
           }
 
           if (req.method === 'POST' && pathname === '/api/local-db/leaves') {
             const body = await readJsonBody(req);
             const saved = insertLeaveLocal(token, body);
-            if (saved) broadcast('leave', { record: saved });
+            if (saved) broadcast('sync', { kind: 'leave' });
             return sendJson(res, 200, { ok: true, record: saved });
           }
 
@@ -201,13 +199,14 @@ export function localDbPlugin() {
             const id = decodeURIComponent(pathname.slice('/api/local-db/leaves/'.length));
             const body = await readJsonBody(req);
             updateLeaveStatusLocal(token, id, body.status);
+            broadcast('sync', { kind: 'leave' });
             return sendJson(res, 200, { ok: true });
           }
 
           if (req.method === 'POST' && pathname === '/api/local-db/kasbon') {
             const body = await readJsonBody(req);
             const saved = insertKasbonLocal(token, body);
-            if (saved) broadcast('kasbon', { record: saved });
+            if (saved) broadcast('sync', { kind: 'kasbon' });
             return sendJson(res, 200, { ok: true, record: saved });
           }
 
@@ -215,18 +214,21 @@ export function localDbPlugin() {
             const id = decodeURIComponent(pathname.slice('/api/local-db/kasbon/'.length));
             const body = await readJsonBody(req);
             updateKasbonStatusLocal(token, id, body.status);
+            broadcast('sync', { kind: 'kasbon' });
             return sendJson(res, 200, { ok: true });
           }
 
           if (req.method === 'POST' && pathname === '/api/local-db/adjustments') {
             const body = await readJsonBody(req);
             upsertAdjustmentLocal(token, body);
+            broadcast('sync', { kind: 'payroll' });
             return sendJson(res, 200, { ok: true });
           }
 
           if (req.method === 'POST' && pathname === '/api/local-db/payslips') {
             const body = await readJsonBody(req);
             upsertPayslipLocal(token, body);
+            broadcast('sync', { kind: 'payslip' });
             return sendJson(res, 200, { ok: true });
           }
 

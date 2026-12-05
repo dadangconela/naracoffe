@@ -324,6 +324,44 @@ export function logoutLocal(token) {
   db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(hashToken(clean));
 }
 
+function dispatchOwnerNotificationServer(title, message) {
+  try {
+    const db = getLocalDb();
+    const shop = db.prepare('SELECT * FROM shop_config WHERE id = 1').get();
+    if (!shop) return;
+
+    const botToken = String(shop.telegram_bot_token || '').trim();
+    const chatId = String(shop.telegram_chat_id || '').trim();
+    if (botToken && chatId) {
+      fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: `*${title}*\n${message}`,
+          parse_mode: 'Markdown',
+        }),
+      }).catch(() => {});
+    }
+
+    const webhookUrl = String(shop.notify_webhook_url || '').trim();
+    if (webhookUrl) {
+      fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shop: shop.shop_name || 'Nara Coffe',
+          title,
+          message,
+          sentAt: new Date().toISOString(),
+        }),
+      }).catch(() => {});
+    }
+  } catch {
+    // Abaikan kegagalan notifikasi agar tidak menghambat absen
+  }
+}
+
 function getWibParts(date = new Date()) {
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
@@ -668,7 +706,20 @@ export function recordAttendanceServerLocal(
     );
   }
 
-  return db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(recordId) || null;
+  const saved = db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(recordId) || null;
+  if (saved) {
+    const shopRow = db.prepare('SELECT shop_name FROM shop_config WHERE id = 1').get();
+    const shopName = shopRow?.shop_name || 'Nara Coffe';
+    const hh = String(wib.hour).padStart(2, '0');
+    const mm = String(wib.minute).padStart(2, '0');
+    const distText = distanceMeters !== null && distanceMeters !== undefined ? ` (jarak ${distanceMeters} m).` : '.';
+    const flagSuffix = gpsFlag ? `\nCatatan: ${gpsFlag}` : '';
+    dispatchOwnerNotificationServer(
+      `${shopName} | ${mode === 'in' ? 'Absen Masuk' : 'Absen Pulang'}`,
+      `${me.name} ${mode === 'in' ? 'masuk' : 'pulang'} pukul ${hh}:${mm}${distText}${flagSuffix}`
+    );
+  }
+  return saved;
 }
 
 export function deleteAttendanceLocal(token, id) {
@@ -692,7 +743,13 @@ export function insertLeaveLocal(token, req) {
     'Menunggu',
     req.created_at || new Date().toISOString()
   );
-  return db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(req.id);
+  const saved = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(req.id);
+  const shopRow = db.prepare('SELECT shop_name FROM shop_config WHERE id = 1').get();
+  dispatchOwnerNotificationServer(
+    `${shopRow?.shop_name || 'Nara Coffe'} | Pengajuan ${req.type}`,
+    `${me.name} mengajukan ${req.type} untuk ${req.date_key}: ${req.reason}`
+  );
+  return saved;
 }
 
 export function updateLeaveStatusLocal(token, id, status) {
@@ -716,7 +773,13 @@ export function insertKasbonLocal(token, req) {
     'Menunggu',
     req.created_at || new Date().toISOString()
   );
-  return db.prepare('SELECT * FROM kasbon_requests WHERE id = ?').get(req.id);
+  const saved = db.prepare('SELECT * FROM kasbon_requests WHERE id = ?').get(req.id);
+  const shopRow = db.prepare('SELECT shop_name FROM shop_config WHERE id = 1').get();
+  dispatchOwnerNotificationServer(
+    `${shopRow?.shop_name || 'Nara Coffe'} | Pengajuan Kasbon`,
+    `${me.name} mengajukan kasbon Rp ${Number(req.amount || 0)} (${req.month_key}): ${req.reason || ''}`
+  );
+  return saved;
 }
 
 export function updateKasbonStatusLocal(token, id, status) {

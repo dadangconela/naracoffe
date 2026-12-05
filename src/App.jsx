@@ -35,7 +35,7 @@ import {
   dbUpsertPayslip,
   fetchAllFromSupabase,
   getSessionToken,
-  subscribeOwnerRealtime,
+  subscribeRealtimeSignals,
   uploadCompressedPhoto,
 } from './services/db';
 import {
@@ -116,11 +116,100 @@ export default function App() {
       if (remote) {
         setLoggedInUserId(remote.currentUserId);
         setHasSession(true);
-        setState((prev) => ({
-          ...prev,
-          ...remote,
-          activeUserId: remote.currentUserId || prev.activeUserId,
-        }));
+        setState((prev) => {
+          // Pada silent refresh untuk Owner, deteksi absen/izin/kasbon baru untuk notifikasi browser
+          if (silent && prev.users.length > 0) {
+            const me = remote.users.find((u) => u.id === remote.currentUserId);
+            if (me?.role === 'owner') {
+              const prevRecMap = new Map(prev.records.map((r) => [r.id, r]));
+              for (const rec of remote.records) {
+                const old = prevRecMap.get(rec.id);
+                const isNewIn = !old && rec.clockInAt;
+                const isNewOut = old && !old.clockOutAt && rec.clockOutAt;
+                if (isNewIn || isNewOut) {
+                  const emp = remote.users.find((u) => u.id === rec.userId);
+                  const empName = emp?.name || 'Karyawan';
+                  const actionText = isNewOut
+                    ? `Absen Pulang pukul ${formatTimeID(rec.clockOutAt)}`
+                    : `Absen Masuk pukul ${formatTimeID(rec.clockInAt)}`;
+                  showToast(`${empName}: ${actionText}`);
+                  if (remote.shopConfig.enableBrowserNotif) {
+                    showLocalBrowserNotification(
+                      `${remote.shopConfig.shopName} | Absensi Baru`,
+                      `${empName} baru saja ${actionText}`
+                    );
+                  }
+                }
+              }
+
+              const prevLeaveIds = new Set(prev.leaveRequests.map((l) => l.id));
+              for (const req of remote.leaveRequests) {
+                if (!prevLeaveIds.has(req.id)) {
+                  const emp = remote.users.find((u) => u.id === req.userId);
+                  const empName = emp?.name || 'Karyawan';
+                  showToast(`Pengajuan ${req.type} baru dari ${empName}`);
+                  if (remote.shopConfig.enableBrowserNotif) {
+                    showLocalBrowserNotification(
+                      `${remote.shopConfig.shopName} | Pengajuan ${req.type}`,
+                      `${empName}: ${req.reason}`
+                    );
+                  }
+                }
+              }
+
+              const prevKasbonIds = new Set((prev.kasbonRequests || []).map((k) => k.id));
+              for (const req of remote.kasbonRequests || []) {
+                if (!prevKasbonIds.has(req.id)) {
+                  const emp = remote.users.find((u) => u.id === req.userId);
+                  const empName = emp?.name || 'Karyawan';
+                  showToast(`Pengajuan kasbon ${formatRupiah(req.amount)} dari ${empName}`);
+                  if (remote.shopConfig.enableBrowserNotif) {
+                    showLocalBrowserNotification(
+                      `${remote.shopConfig.shopName} | Pengajuan Kasbon`,
+                      `${empName} mengajukan kasbon ${formatRupiah(req.amount)} (${req.reason})`
+                    );
+                  }
+                }
+              }
+            } else if (me) {
+              // Notifikasi realtime ke Karyawan (Slip Gaji terbit, status Izin & Kasbon berubah)
+              const prevSlipIds = new Set((prev.payslips || []).map((p) => p.id));
+              for (const slip of remote.payslips || []) {
+                if (!prevSlipIds.has(slip.id)) {
+                  const msg = `Slip gaji ${formatMonthID(slip.monthKey)} telah diterbitkan oleh Owner.`;
+                  showToast(msg);
+                  showLocalBrowserNotification(`${remote.shopConfig.shopName} | Slip Gaji Terbit`, msg);
+                }
+              }
+
+              const prevLeaveMap = new Map(prev.leaveRequests.map((l) => [l.id, l]));
+              for (const req of remote.leaveRequests) {
+                const old = prevLeaveMap.get(req.id);
+                if (old && old.status !== req.status) {
+                  const msg = `Pengajuan ${req.type} (${req.dateKey}) Anda: ${req.status}.`;
+                  showToast(msg);
+                  showLocalBrowserNotification(`${remote.shopConfig.shopName} | Status Pengajuan`, msg);
+                }
+              }
+
+              const prevKasbonMap = new Map((prev.kasbonRequests || []).map((k) => [k.id, k]));
+              for (const req of remote.kasbonRequests || []) {
+                const old = prevKasbonMap.get(req.id);
+                if (old && old.status !== req.status) {
+                  const msg = `Pengajuan kasbon ${formatRupiah(req.amount)} Anda: ${req.status}.`;
+                  showToast(msg);
+                  showLocalBrowserNotification(`${remote.shopConfig.shopName} | Status Kasbon`, msg);
+                }
+              }
+            }
+          }
+
+          return {
+            ...prev,
+            ...remote,
+            activeUserId: remote.currentUserId || prev.activeUserId,
+          };
+        });
       }
     } catch (err) {
       if (err?.isAuthError) {
@@ -148,89 +237,35 @@ export default function App() {
     }
   }, []);
 
-  // Realtime sync + Notifikasi Browser langsung saat Owner sedang membuka aplikasi
+  // Realtime Broadcast 2 arah (Owner & Karyawan) + sinkronisasi saat tab dibuka kembali
   useEffect(() => {
     if (!isDatabaseConnected || !loggedInUserId) return;
-    const current = state.users.find((u) => u.id === loggedInUserId);
-    if (!current || current.role !== 'owner') return;
 
-    const unsubscribe = subscribeOwnerRealtime({
-      onAttendanceEvent: (rec) => {
-        setState((prev) => {
-          const others = prev.records.filter((r) => r.id !== rec.id);
-          return { ...prev, records: [rec, ...others] };
-        });
-        const emp = state.users.find((u) => u.id === rec.userId);
-        const empName = emp?.name || 'Karyawan';
-        const actionText = rec.clockOutAt
-          ? `Absen Pulang pukul ${formatTimeID(rec.clockOutAt)}`
-          : `Absen Masuk pukul ${formatTimeID(rec.clockInAt)}`;
-        showToast(`${empName}: ${actionText}`);
-        if (state.shopConfig.enableBrowserNotif) {
-          showLocalBrowserNotification(
-            `${state.shopConfig.shopName} | Absensi Baru`,
-            `${empName} baru saja ${actionText}`
-          );
-        }
-      },
-      onLeaveEvent: (req) => {
-        setState((prev) => {
-          const exists = prev.leaveRequests.some((l) => l.id === req.id);
-          if (exists) return prev;
-          return { ...prev, leaveRequests: [req, ...prev.leaveRequests] };
-        });
-        const emp = state.users.find((u) => u.id === req.userId);
-        const empName = emp?.name || 'Karyawan';
-        showToast(`Pengajuan ${req.type} baru dari ${empName}`);
-        if (state.shopConfig.enableBrowserNotif) {
-          showLocalBrowserNotification(
-            `${state.shopConfig.shopName} | Pengajuan ${req.type}`,
-            `${empName}: ${req.reason}`
-          );
-        }
-      },
-      onKasbonEvent: (req) => {
-        setState((prev) => {
-          const exists = (prev.kasbonRequests || []).some((k) => k.id === req.id);
-          if (exists) return prev;
-          return {
-            ...prev,
-            kasbonRequests: [req, ...(prev.kasbonRequests || [])],
-          };
-        });
-        const emp = state.users.find((u) => u.id === req.userId);
-        const empName = emp?.name || 'Karyawan';
-        showToast(`Pengajuan kasbon ${formatRupiah(req.amount)} dari ${empName}`);
-        if (state.shopConfig.enableBrowserNotif) {
-          showLocalBrowserNotification(
-            `${state.shopConfig.shopName} | Pengajuan Kasbon`,
-            `${empName} mengajukan kasbon ${formatRupiah(req.amount)} (${req.reason})`
-          );
-        }
-      },
+    let debounceTimer = null;
+    const triggerSilentSync = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        syncFromSupabase({ silent: true });
+      }, 250);
+    };
+
+    const unsubscribe = subscribeRealtimeSignals(() => {
+      triggerSilentSync();
     });
 
     const handleVisibility = () => {
-      if (!isLocalDbEnabled && document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible') {
         syncFromSupabase({ silent: true });
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
-    const pollId = !isLocalDbEnabled
-      ? setInterval(() => {
-          if (document.visibilityState === 'visible') {
-            syncFromSupabase({ silent: true });
-          }
-        }, 180000)
-      : null;
-
     return () => {
       unsubscribe();
       document.removeEventListener('visibilitychange', handleVisibility);
-      if (pollId) clearInterval(pollId);
+      if (debounceTimer) clearTimeout(debounceTimer);
     };
-  }, [loggedInUserId, state.shopConfig.enableBrowserNotif]);
+  }, [loggedInUserId]);
 
   const showToast = (msg) => {
     setToast(msg);

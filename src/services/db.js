@@ -4,6 +4,28 @@ import { DEFAULT_SHOP_CONFIG, DEFAULT_USERS } from '../utils/storage';
 const PHOTO_BUCKET = 'attendance-photos';
 const LOCAL_API_BASE = '/api/local-db';
 const SESSION_TOKEN_KEY = 'nara_coffe_session_token';
+const REALTIME_CHANNEL_NAME = 'nara-coffe-signals';
+
+let activeSignalChannel = null;
+
+/**
+ * Mengirim sinyal broadcast kosong (tanpa data sensitif) agar perangkat lain
+ * langsung melakukan fetch terverifikasi token dalam < 1 detik.
+ */
+export function emitRealtimeSignal(kind) {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    if (activeSignalChannel) {
+      activeSignalChannel.send({
+        type: 'broadcast',
+        event: 'sync',
+        payload: { kind, ts: Date.now() },
+      });
+    }
+  } catch {
+    // Abaikan kegagalan broadcast non-kritis
+  }
+}
 
 export function getSessionToken() {
   try {
@@ -460,6 +482,7 @@ export async function dbUpsertAttendance(rec) {
     p_token: getSessionToken(),
     p_payload: payload,
   });
+  emitRealtimeSignal('attendance');
 }
 
 /**
@@ -500,58 +523,56 @@ export async function dbRecordAttendanceServer({
       p_gps_accuracy: gpsAccuracy ?? null,
       p_gps_flag: gpsFlag || '',
     });
+    emitRealtimeSignal('attendance');
     return data ? mapRecordFromDb(data) : null;
   } catch {
     return null;
   }
 }
 
-export function subscribeOwnerRealtime({
-  onAttendanceEvent,
-  onLeaveEvent,
-  onKasbonEvent,
-}) {
+/**
+ * Subscribe sinyal realtime 2 arah (Owner & Karyawan) tanpa membuka tabel anonim.
+ * - Mode lokal: SSE terautentikasi token
+ * - Mode Supabase: Realtime Broadcast (hanya sinyal kosong, data tetap diambil via RPC token)
+ */
+export function subscribeRealtimeSignals(onSignal) {
   if (isLocalDbEnabled && typeof EventSource !== 'undefined') {
     const token = getSessionToken();
     if (!token) return () => {};
     const es = new EventSource(
       `${LOCAL_API_BASE}/events?token=${encodeURIComponent(token)}`
     );
-    es.addEventListener('attendance', (evt) => {
+    es.addEventListener('sync', (evt) => {
       try {
         const parsed = JSON.parse(evt.data);
-        if (parsed.record && onAttendanceEvent) {
-          onAttendanceEvent(mapRecordFromDb(parsed.record), parsed.eventType || 'UPSERT');
-        }
+        if (onSignal) onSignal(parsed.kind || 'sync');
       } catch {
-        // ignore malformed event
-      }
-    });
-    es.addEventListener('leave', (evt) => {
-      try {
-        const parsed = JSON.parse(evt.data);
-        if (parsed.record && onLeaveEvent) {
-          onLeaveEvent(mapLeaveFromDb(parsed.record));
-        }
-      } catch {
-        // ignore malformed event
-      }
-    });
-    es.addEventListener('kasbon', (evt) => {
-      try {
-        const parsed = JSON.parse(evt.data);
-        if (parsed.record && onKasbonEvent) {
-          onKasbonEvent(mapKasbonFromDb(parsed.record));
-        }
-      } catch {
-        // ignore malformed event
+        if (onSignal) onSignal('sync');
       }
     });
     return () => es.close();
   }
 
-  // Pada mode Supabase terproteksi, akses tabel anonim dikunci sehingga
-  // pembaruan Owner dilakukan lewat refresh berkala yang terautentikasi di App.jsx.
+  if (isSupabaseConfigured && supabase) {
+    const channel = supabase
+      .channel(REALTIME_CHANNEL_NAME, {
+        config: { broadcast: { self: false } },
+      })
+      .on('broadcast', { event: 'sync' }, (msg) => {
+        if (onSignal) onSignal(msg?.payload?.kind || 'sync');
+      })
+      .subscribe();
+
+    activeSignalChannel = channel;
+
+    return () => {
+      if (activeSignalChannel === channel) {
+        activeSignalChannel = null;
+      }
+      supabase.removeChannel(channel);
+    };
+  }
+
   return () => {};
 }
 
@@ -565,6 +586,7 @@ export async function dbDeleteAttendance(recId) {
     p_token: getSessionToken(),
     p_rec_id: recId,
   });
+  emitRealtimeSignal('attendance');
 }
 
 export async function dbInsertLeave(req) {
@@ -584,6 +606,7 @@ export async function dbInsertLeave(req) {
     p_token: getSessionToken(),
     p_payload: payload,
   });
+  emitRealtimeSignal('leave');
 }
 
 export async function dbUpdateLeaveStatus(id, status) {
@@ -600,6 +623,7 @@ export async function dbUpdateLeaveStatus(id, status) {
     p_id: id,
     p_status: status,
   });
+  emitRealtimeSignal('leave');
 }
 
 export async function dbInsertKasbon(req) {
@@ -619,6 +643,7 @@ export async function dbInsertKasbon(req) {
     p_token: getSessionToken(),
     p_payload: payload,
   });
+  emitRealtimeSignal('kasbon');
 }
 
 export async function dbUpdateKasbonStatus(id, status) {
@@ -635,6 +660,7 @@ export async function dbUpdateKasbonStatus(id, status) {
     p_id: id,
     p_status: status,
   });
+  emitRealtimeSignal('kasbon');
 }
 
 export async function dbUpsertAdjustment(adjKey, userId, monthKey, adj) {
@@ -691,4 +717,5 @@ export async function dbUpsertPayslip(slip) {
     p_token: getSessionToken(),
     p_payload: payload,
   });
+  emitRealtimeSignal('payslip');
 }

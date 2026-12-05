@@ -4,6 +4,7 @@
 -- =========================================================
 
 create extension if not exists pgcrypto;
+create extension if not exists pg_net;
 
 -- 1. Pengaturan Kedai (1 baris default id = 1)
 create table if not exists public.shop_config (
@@ -278,6 +279,63 @@ as $$
 $$;
 
 revoke all on function public._nara_emp_public_json(public.employees) from public, anon, authenticated;
+
+-- Helper Internal Kirim Notifikasi Telegram / Webhook dari Server (token tetap rahasia)
+create or replace function public._nara_notify_owner(p_title text, p_message text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions, net
+as $$
+declare
+  v_shop public.shop_config;
+  v_bot text;
+  v_chat text;
+  v_webhook text;
+begin
+  select * into v_shop from public.shop_config where id = 1;
+  if not found then return; end if;
+
+  v_bot := trim(coalesce(v_shop.telegram_bot_token, ''));
+  v_chat := trim(coalesce(v_shop.telegram_chat_id, ''));
+  v_webhook := trim(coalesce(v_shop.notify_webhook_url, ''));
+
+  if v_bot <> '' and v_chat <> '' then
+    begin
+      perform net.http_post(
+        url := 'https://api.telegram.org/bot' || v_bot || '/sendMessage',
+        headers := '{"Content-Type":"application/json"}'::jsonb,
+        body := jsonb_build_object(
+          'chat_id', v_chat,
+          'text', '*' || p_title || '*' || E'\n' || p_message,
+          'parse_mode', 'Markdown'
+        )
+      );
+    exception when others then
+      null;
+    end;
+  end if;
+
+  if v_webhook <> '' then
+    begin
+      perform net.http_post(
+        url := v_webhook,
+        headers := '{"Content-Type":"application/json"}'::jsonb,
+        body := jsonb_build_object(
+          'shop', coalesce(v_shop.shop_name, 'Nara Coffe'),
+          'title', p_title,
+          'message', p_message,
+          'sentAt', now()
+        )
+      );
+    exception when others then
+      null;
+    end;
+  end if;
+end;
+$$;
+
+revoke all on function public._nara_notify_owner(text, text) from public, anon, authenticated;
 
 -- 11. RPC Autentikasi (Login & Logout)
 create or replace function public.nara_login(p_username text, p_password text)
@@ -656,6 +714,17 @@ begin
     returning * into v_result;
   end if;
 
+  -- Kirim notifikasi Telegram/Webhook ke Owner langsung dari server
+  perform public._nara_notify_owner(
+    coalesce((select shop_name from public.shop_config where id = 1), 'Nara Coffe') || ' | ' ||
+      case when p_mode = 'in' then 'Absen Masuk' else 'Absen Pulang' end,
+    v_me.name || ' ' ||
+      case when p_mode = 'in' then 'masuk' else 'pulang' end ||
+      ' pukul ' || to_char(v_wib, 'HH24:MI') ||
+      case when p_distance is not null then ' (jarak ' || p_distance || ' m).' else '.' end ||
+      case when coalesce(p_gps_flag, '') <> '' then E'\nCatatan: ' || p_gps_flag else '' end
+  );
+
   return v_result;
 end;
 $$;
@@ -739,6 +808,11 @@ begin
     'Menunggu',
     coalesce(nullif(p_payload->>'created_at', '')::timestamptz, now())
   );
+
+  perform public._nara_notify_owner(
+    coalesce((select shop_name from public.shop_config where id = 1), 'Nara Coffe') || ' | Pengajuan ' || coalesce(p_payload->>'type', 'Izin'),
+    v_me.name || ' mengajukan ' || coalesce(p_payload->>'type', 'Izin') || ' untuk ' || coalesce(p_payload->>'date_key', '') || ': ' || coalesce(p_payload->>'reason', '')
+  );
 end;
 $$;
 
@@ -776,6 +850,11 @@ begin
     coalesce(p_payload->>'reason', ''),
     'Menunggu',
     coalesce(nullif(p_payload->>'created_at', '')::timestamptz, now())
+  );
+
+  perform public._nara_notify_owner(
+    coalesce((select shop_name from public.shop_config where id = 1), 'Nara Coffe') || ' | Pengajuan Kasbon',
+    v_me.name || ' mengajukan kasbon Rp ' || coalesce((p_payload->>'amount')::text, '0') || ' (' || coalesce(p_payload->>'month_key', '') || '): ' || coalesce(p_payload->>'reason', '')
   );
 end;
 $$;
