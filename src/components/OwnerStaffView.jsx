@@ -139,7 +139,10 @@ export default function OwnerStaffView({
       name: name.trim(),
       position: position.trim() || 'Barista',
       username: cleanUsername,
-      password: password.trim() || '123456',
+      password:
+        formModal.mode === 'add'
+          ? password.trim() || '123456'
+          : password.trim(),
       photoUrl,
       birthPlace: birthPlace.trim(),
       birthDate,
@@ -260,21 +263,21 @@ export default function OwnerStaffView({
 
                 {/* Ringkasan Tarif Gaji Karyawan */}
                 <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[var(--bg-cream)] p-2.5 text-[11px] tabular-nums">
-                  <div>
-                    <p className="text-[var(--ink-secondary)]">Pokok</p>
-                    <p className="font-bold text-[var(--ink-primary)]">
+                  <div className="min-w-0">
+                    <p className="text-[var(--ink-secondary)] truncate">Pokok</p>
+                    <p className="font-bold text-[var(--ink-primary)] break-words">
                       {formatRupiah(emp.baseSalary)}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-[var(--ink-secondary)]">Transport/hr</p>
-                    <p className="font-bold text-[var(--ink-primary)]">
+                  <div className="min-w-0">
+                    <p className="text-[var(--ink-secondary)] truncate">Transport/hr</p>
+                    <p className="font-bold text-[var(--ink-primary)] break-words">
                       {formatRupiah(emp.transportPerDay)}
                     </p>
                   </div>
-                  <div>
-                    <p className="text-[var(--ink-secondary)]">Lembur/jam</p>
-                    <p className="font-bold text-[var(--ink-primary)]">
+                  <div className="min-w-0">
+                    <p className="text-[var(--ink-secondary)] truncate">Lembur/jam</p>
+                    <p className="font-bold text-[var(--ink-primary)] break-words">
                       {formatRupiah(emp.overtimePerHour)}
                     </p>
                   </div>
@@ -461,7 +464,7 @@ export default function OwnerStaffView({
                     <button
                       type="button"
                       onClick={() => photoInputRef.current?.click()}
-                      className="press-feedback min-h-10 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-1.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                      className="press-feedback min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3.5 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
                     >
                       {photoUrl ? 'Ganti Foto' : 'Pilih Foto'}
                     </button>
@@ -469,7 +472,7 @@ export default function OwnerStaffView({
                       <button
                         type="button"
                         onClick={() => setPhotoUrl('')}
-                        className="press-feedback min-h-10 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-1.5 text-xs font-bold text-[var(--danger)]"
+                        className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3.5 py-2 text-xs font-bold text-[var(--danger)]"
                       >
                         Hapus Foto
                       </button>
@@ -534,14 +537,17 @@ export default function OwnerStaffView({
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="sf-password" className="block text-xs font-semibold text-[var(--ink-primary)]">
-                    Password Login
+                    {formModal.mode === 'edit' ? 'Password Baru (Opsional)' : 'Password Login'}
                   </label>
                   <input
                     id="sf-password"
-                    type="text"
+                    type="password"
+                    autoComplete="new-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="123456"
+                    placeholder={
+                      formModal.mode === 'edit' ? 'Kosongkan jika tetap' : 'Min. 6 karakter'
+                    }
                     className="w-full min-h-11 rounded-xl border border-[var(--border-control)] px-3 text-sm text-[var(--ink-primary)]"
                   />
                 </div>

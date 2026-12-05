@@ -15,12 +15,16 @@ import {
   evaluateGpsQuality,
   showLocalBrowserNotification,
 } from './utils/notify';
-import { isSupabaseConfigured } from './lib/supabase';
+import { isDatabaseConnected, isLocalDbEnabled } from './lib/supabase';
 import {
+  clearSessionToken,
+  dbCleanupOldPhotos,
   dbDeleteAttendance,
   dbDeleteEmployee,
   dbInsertKasbon,
   dbInsertLeave,
+  dbLogin,
+  dbLogout,
   dbRecordAttendanceServer,
   dbSaveShopConfig,
   dbUpdateKasbonStatus,
@@ -30,6 +34,7 @@ import {
   dbUpsertEmployee,
   dbUpsertPayslip,
   fetchAllFromSupabase,
+  getSessionToken,
   subscribeOwnerRealtime,
   uploadCompressedPhoto,
 } from './services/db';
@@ -55,63 +60,97 @@ import { OwnerSettings, OwnerToday } from './components/OwnerViews';
 import OwnerStaffView from './components/OwnerStaffView';
 import OwnerPayrollView from './components/OwnerPayrollView';
 
-const AUTH_SESSION_KEY = 'nara_coffe_logged_in_user_id';
+const LEGACY_AUTH_SESSION_KEY = 'nara_coffe_logged_in_user_id';
+const LEGACY_APP_STATE_KEY = 'nara_coffe_attendance_v1';
+
+const EMPTY_CONNECTED_STATE = {
+  users: [],
+  shopConfig: DEFAULT_SHOP_CONFIG,
+  records: [],
+  leaveRequests: [],
+  kasbonRequests: [],
+  payrollAdjustments: {},
+  payslips: [],
+  activeUserId: null,
+};
 
 export default function App() {
-  const [state, setState] = useState(() => loadAppState());
+  const [state, setState] = useState(() =>
+    isDatabaseConnected ? EMPTY_CONNECTED_STATE : loadAppState()
+  );
   const [activeTab, setActiveTab] = useState('home');
   const [attendanceMode, setAttendanceMode] = useState(null);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
   const [toast, setToast] = useState('');
 
-  // Mode Supabase: loading + login PIN tersimpan di perangkat
-  const [dbLoading, setDbLoading] = useState(isSupabaseConfigured);
+  const [hasSession, setHasSession] = useState(() =>
+    isDatabaseConnected ? Boolean(getSessionToken()) : false
+  );
+  const [dbLoading, setDbLoading] = useState(() =>
+    isDatabaseConnected ? Boolean(getSessionToken()) : false
+  );
   const [dbError, setDbError] = useState('');
-  const [loggedInUserId, setLoggedInUserId] = useState(() => {
-    if (!isSupabaseConfigured) return null;
-    try {
-      return localStorage.getItem(AUTH_SESSION_KEY);
-    } catch {
-      return null;
-    }
-  });
+  const [loggedInUserId, setLoggedInUserId] = useState(null);
 
   useEffect(() => {
-    saveAppState(state);
+    if (!isDatabaseConnected) {
+      saveAppState(state);
+      return;
+    }
+    try {
+      localStorage.removeItem(LEGACY_AUTH_SESSION_KEY);
+      localStorage.removeItem(LEGACY_APP_STATE_KEY);
+    } catch {
+      // Abaikan
+    }
   }, [state]);
 
-  const syncFromSupabase = async () => {
-    if (!isSupabaseConfigured) return;
-    setDbLoading(true);
-    setDbError('');
+  const syncFromSupabase = async ({ silent = false } = {}) => {
+    if (!isDatabaseConnected || !getSessionToken()) return;
+    if (!silent) {
+      setDbLoading(true);
+      setDbError('');
+    }
     try {
       const remote = await fetchAllFromSupabase();
       if (remote) {
+        setLoggedInUserId(remote.currentUserId);
+        setHasSession(true);
         setState((prev) => ({
           ...prev,
           ...remote,
-          activeUserId:
-            loggedInUserId && remote.users.some((u) => u.id === loggedInUserId)
-              ? loggedInUserId
-              : prev.activeUserId,
+          activeUserId: remote.currentUserId || prev.activeUserId,
         }));
       }
     } catch (err) {
-      setDbError(err.message || 'Gagal menyambung ke database Supabase.');
+      if (err?.isAuthError) {
+        clearSessionToken();
+        setHasSession(false);
+        setLoggedInUserId(null);
+        setState(EMPTY_CONNECTED_STATE);
+        setDbError('');
+      } else if (!silent) {
+        setDbError(
+          err.message ||
+            (isLocalDbEnabled
+              ? 'Gagal menyambung ke database lokal.'
+              : 'Gagal menyambung ke database Supabase.')
+        );
+      }
     } finally {
-      setDbLoading(false);
+      if (!silent) setDbLoading(false);
     }
   };
 
   useEffect(() => {
-    if (isSupabaseConfigured) {
+    if (isDatabaseConnected && getSessionToken()) {
       syncFromSupabase();
     }
   }, []);
 
   // Realtime sync + Notifikasi Browser langsung saat Owner sedang membuka aplikasi
   useEffect(() => {
-    if (!isSupabaseConfigured || !loggedInUserId) return;
+    if (!isDatabaseConnected || !loggedInUserId) return;
     const current = state.users.find((u) => u.id === loggedInUserId);
     if (!current || current.role !== 'owner') return;
 
@@ -171,7 +210,26 @@ export default function App() {
       },
     });
 
-    return unsubscribe;
+    const handleVisibility = () => {
+      if (!isLocalDbEnabled && document.visibilityState === 'visible') {
+        syncFromSupabase({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const pollId = !isLocalDbEnabled
+      ? setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            syncFromSupabase({ silent: true });
+          }
+        }, 180000)
+      : null;
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (pollId) clearInterval(pollId);
+    };
   }, [loggedInUserId, state.shopConfig.enableBrowserNotif]);
 
   const showToast = (msg) => {
@@ -179,30 +237,25 @@ export default function App() {
     setTimeout(() => setToast(''), 3200);
   };
 
-  const handleLoginSuccess = (userId) => {
-    setLoggedInUserId(userId);
-    try {
-      localStorage.setItem(AUTH_SESSION_KEY, userId);
-    } catch {
-      // Abaikan
-    }
-    setState((prev) => ({ ...prev, activeUserId: userId }));
+  const handleLogin = async (username, password) => {
+    const result = await dbLogin(username, password);
+    setHasSession(true);
+    setLoggedInUserId(result.user.id);
     setActiveTab('home');
-    showToast('Berhasil masuk.');
+    await syncFromSupabase();
+    showToast(`Selamat datang, ${result.user.name}.`);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await dbLogout();
+    setHasSession(false);
     setLoggedInUserId(null);
-    try {
-      localStorage.removeItem(AUTH_SESSION_KEY);
-    } catch {
-      // Abaikan
-    }
+    setState(EMPTY_CONNECTED_STATE);
     setActiveTab('home');
   };
 
   // Loading & Error state saat menyambung ke Supabase (R-27)
-  if (isSupabaseConfigured && dbLoading) {
+  if (isDatabaseConnected && dbLoading) {
     return (
       <div className="app-shell mx-auto w-full max-w-md flex flex-col items-center justify-center p-6 text-center space-y-3">
         <img
@@ -222,14 +275,16 @@ export default function App() {
     );
   }
 
-  if (isSupabaseConfigured && dbError) {
+  if (isDatabaseConnected && dbError) {
     return (
       <div className="app-shell mx-auto w-full max-w-md flex flex-col items-center justify-center p-6 text-center space-y-4">
         <div
           role="alert"
           className="w-full rounded-2xl border border-[var(--danger)]/30 bg-[var(--danger-bg)] p-5 space-y-2 text-[var(--danger)]"
         >
-          <p className="text-sm font-bold">Gagal memuat database Supabase</p>
+          <p className="text-sm font-bold">
+            {isLocalDbEnabled ? 'Gagal memuat database lokal' : 'Gagal memuat database Supabase'}
+          </p>
           <p className="text-xs leading-relaxed">{dbError}</p>
         </div>
         <button
@@ -243,21 +298,20 @@ export default function App() {
     );
   }
 
-  // Jika Supabase aktif dan belum login di HP ini, tampilkan layar Login PIN
+  // Jika mode database aktif dan belum memiliki sesi terverifikasi, tampilkan layar Login
   if (
-    isSupabaseConfigured &&
-    (!loggedInUserId || !state.users.some((u) => u.id === loggedInUserId))
+    isDatabaseConnected &&
+    (!hasSession || !loggedInUserId || !state.users.some((u) => u.id === loggedInUserId))
   ) {
     return (
       <LoginScreen
-        users={state.users}
         shopName={state.shopConfig.shopName}
-        onLoginSuccess={handleLoginSuccess}
+        onLogin={handleLogin}
       />
     );
   }
 
-  const effectiveUserId = isSupabaseConfigured ? loggedInUserId : state.activeUserId;
+  const effectiveUserId = isDatabaseConnected ? loggedInUserId : state.activeUserId;
   const activeUser =
     state.users.find((u) => u.id === effectiveUserId) || state.users[0];
   const isOwner = activeUser.role === 'owner';
@@ -292,12 +346,18 @@ export default function App() {
   }) => {
     const key = getTodayKey(new Date(timestamp));
     const photoPath = `selfies/${activeUser.id}/${key}-${mode}.jpg`;
-    const storedPhotoUrl = await uploadCompressedPhoto(photoDataUrl, photoPath);
+    let storedPhotoUrl = '';
+    try {
+      storedPhotoUrl = await uploadCompressedPhoto(photoDataUrl, photoPath);
+    } catch (err) {
+      showToast(err?.message || 'Gagal mengunggah foto selfie. Coba lagi.');
+      return;
+    }
     const gpsCheck = evaluateGpsQuality(coords);
 
     // Jika Supabase aktif, gunakan waktu server PostgreSQL (anti manipulasi jam HP)
     let serverRecord = null;
-    if (isSupabaseConfigured) {
+    if (isDatabaseConnected) {
       serverRecord = await dbRecordAttendanceServer({
         userId: activeUser.id,
         mode,
@@ -732,7 +792,7 @@ export default function App() {
           </div>
         </div>
 
-        {isSupabaseConfigured ? (
+        {isDatabaseConnected ? (
           <button
             type="button"
             onClick={handleLogout}
@@ -766,7 +826,8 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-18 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[416px] rounded-xl bg-[var(--ink-primary)] px-4 py-3 text-xs font-semibold text-white shadow-lg"
+          style={{ top: 'calc(4.5rem + env(safe-area-inset-top))' }}
+          className="fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[416px] rounded-xl bg-[var(--ink-primary)] px-4 py-3 text-xs font-semibold text-white shadow-lg"
         >
           {toast}
         </div>
@@ -849,6 +910,11 @@ export default function App() {
           <OwnerSettings
             shopConfig={state.shopConfig}
             onSaveShopConfig={handleSaveShopConfig}
+            onCleanupOldPhotos={async (days = 90) => {
+              const res = await dbCleanupOldPhotos(days);
+              await syncFromSupabase({ silent: true });
+              return res;
+            }}
             onResetAllData={handleResetAllData}
           />
         )}
@@ -908,7 +974,7 @@ export default function App() {
       )}
 
       {/* Modal Ganti Akun (hanya saat mode lokal tanpa Supabase) */}
-      {!isSupabaseConfigured && showAccountSwitcher && (
+      {!isDatabaseConnected && showAccountSwitcher && (
         <AccountSwitcherSheet
           users={state.users}
           activeUserId={state.activeUserId}

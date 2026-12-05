@@ -134,8 +134,8 @@ export default function AttendanceSheet({
     setCompressing(true);
     try {
       const result = compressSourceToMaxKB(video, {
-        maxBytes: 100 * 1024,
-        maxWidth: 640,
+        maxBytes: 50 * 1024,
+        maxWidth: 480,
         mirror: true,
       });
       setPhotoDataUrl(result.dataUrl);
@@ -217,7 +217,7 @@ export default function AttendanceSheet({
               <button
                 type="button"
                 onClick={checkGps}
-                className="press-feedback inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--brand-green)] hover:bg-[var(--brand-green-soft)]"
+                className="press-feedback min-h-11 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[var(--brand-green)] hover:bg-[var(--brand-green-soft)]"
               >
                 <IconRefresh className="w-3.5 h-3.5" />
                 Cek Ulang
@@ -355,7 +355,7 @@ export default function AttendanceSheet({
                 className="flex items-center justify-between gap-2 rounded-xl border border-[var(--brand-green)]/30 bg-[var(--brand-green-soft)] px-3.5 py-2 text-xs text-[var(--brand-green)] tabular-nums"
               >
                 <span className="font-semibold">
-                  Auto-compress: {photoMeta.sizeKB} KB (maks. 100 KB)
+                  Auto-compress: {photoMeta.sizeKB} KB (maks. 50 KB)
                 </span>
                 <span>
                   {photoMeta.width}x{photoMeta.height} px

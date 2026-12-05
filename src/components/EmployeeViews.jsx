@@ -285,7 +285,7 @@ export function EmployeeHome({
               type="button"
               aria-expanded={isCalendarExpanded}
               onClick={() => setIsCalendarExpanded((prev) => !prev)}
-              className="press-feedback min-h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] px-3 py-1.5 text-xs font-bold text-[var(--brand-green)] hover:bg-[var(--brand-green-soft)] shrink-0"
+              className="press-feedback min-h-11 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] px-3.5 py-2 text-xs font-bold text-[var(--brand-green)] hover:bg-[var(--brand-green-soft)] shrink-0"
             >
               {isCalendarExpanded ? 'Ringkas' : 'Lihat Sebulan'}
             </button>
@@ -360,18 +360,18 @@ export function EmployeeHome({
                   type="button"
                   onClick={() => handleShiftMonth(-1)}
                   aria-label="Bulan sebelumnya"
-                  className="press-feedback flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                  className="press-feedback flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
                 >
                   &lt;
                 </button>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-[var(--ink-primary)]">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-xs font-bold text-[var(--ink-primary)]">
                     {formatMonthID(viewMonthKey)}
                   </span>
                   <button
                     type="button"
                     onClick={handleJumpToday}
-                    className="press-feedback rounded-lg bg-[var(--brand-green-soft)] px-2 py-1 text-[11px] font-bold text-[var(--brand-green)]"
+                    className="press-feedback min-h-11 shrink-0 rounded-xl bg-[var(--brand-green-soft)] px-3 py-2 text-[11px] font-bold text-[var(--brand-green)]"
                   >
                     Hari Ini
                   </button>
@@ -380,7 +380,7 @@ export function EmployeeHome({
                   type="button"
                   onClick={() => handleShiftMonth(1)}
                   aria-label="Bulan berikutnya"
-                  className="press-feedback flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                  className="press-feedback flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
                 >
                   &gt;
                 </button>

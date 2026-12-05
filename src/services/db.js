@@ -1,7 +1,76 @@
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { isLocalDbEnabled, isSupabaseConfigured, supabase } from '../lib/supabase';
 import { DEFAULT_SHOP_CONFIG, DEFAULT_USERS } from '../utils/storage';
 
 const PHOTO_BUCKET = 'attendance-photos';
+const LOCAL_API_BASE = '/api/local-db';
+const SESSION_TOKEN_KEY = 'nara_coffe_session_token';
+
+export function getSessionToken() {
+  try {
+    return localStorage.getItem(SESSION_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSessionToken(token) {
+  try {
+    if (token) {
+      localStorage.setItem(SESSION_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(SESSION_TOKEN_KEY);
+    }
+  } catch {
+    // Abaikan jika storage tidak tersedia
+  }
+}
+
+export function clearSessionToken() {
+  setSessionToken('');
+}
+
+function makeError(message, isAuthError = false) {
+  const err = new Error(message);
+  if (isAuthError) err.isAuthError = true;
+  return err;
+}
+
+async function localApi(path, options = {}, { requireAuth = true } = {}) {
+  const token = getSessionToken();
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+  if (requireAuth && token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${LOCAL_API_BASE}${path}`, {
+    ...options,
+    headers,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw makeError(
+      data.error || `Gagal mengakses database lokal (${res.status}).`,
+      res.status === 401
+    );
+  }
+  return data;
+}
+
+async function supabaseRpc(fnName, params = {}) {
+  if (!isSupabaseConfigured || !supabase) {
+    throw makeError('Supabase belum dikonfigurasi.');
+  }
+  const { data, error } = await supabase.rpc(fnName, params);
+  if (error) {
+    const isAuthError =
+      error.code === '28000' ||
+      String(error.message || '').toLowerCase().includes('sesi');
+    throw makeError(error.message || 'Gagal menjalankan perintah database.', isAuthError);
+  }
+  return data;
+}
 
 function dataUrlToBlob(dataUrl) {
   const [header, base64] = dataUrl.split(',');
@@ -17,26 +86,37 @@ function dataUrlToBlob(dataUrl) {
 
 export async function uploadCompressedPhoto(dataUrl, path) {
   if (!dataUrl || !dataUrl.startsWith('data:image')) return dataUrl || '';
+  if (isLocalDbEnabled) {
+    const res = await localApi('/upload', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl, path }),
+    });
+    if (!res?.url || res.url.startsWith('data:image')) {
+      throw makeError('Gagal menyimpan foto ke penyimpanan lokal.');
+    }
+    return res.url;
+  }
   if (!isSupabaseConfigured || !supabase) return dataUrl;
 
-  try {
-    const blob = dataUrlToBlob(dataUrl);
-    const { error } = await supabase.storage
-      .from(PHOTO_BUCKET)
-      .upload(path, blob, {
-        contentType: 'image/jpeg',
-        upsert: true,
-      });
+  const blob = dataUrlToBlob(dataUrl);
+  const { error } = await supabase.storage
+    .from(PHOTO_BUCKET)
+    .upload(path, blob, {
+      contentType: 'image/jpeg',
+      upsert: true,
+    });
 
-    if (error) {
-      return dataUrl;
-    }
-
-    const { data } = supabase.storage.from(PHOTO_BUCKET).getPublicUrl(path);
-    return data?.publicUrl ? `${data.publicUrl}?t=${Date.now()}` : dataUrl;
-  } catch {
-    return dataUrl;
+  if (error) {
+    throw makeError(
+      'Gagal mengunggah foto selfie ke Storage. Periksa koneksi lalu coba lagi.'
+    );
   }
+
+  const { data } = supabase.storage.from(PHOTO_BUCKET).getPublicUrl(path);
+  if (!data?.publicUrl) {
+    throw makeError('Gagal mendapatkan tautan foto dari Storage.');
+  }
+  return `${data.publicUrl}?t=${Date.now()}`;
 }
 
 function mapShopFromDb(row) {
@@ -68,10 +148,10 @@ function mapUserFromDb(row) {
       (row.role === 'owner'
         ? 'owner'
         : (row.name || row.id).toLowerCase().replace(/\s+/g, '')),
-    password: row.password || row.pin_code || '123456',
+    password: '',
     shiftStart: row.shift_start || '08:00',
     shiftEnd: row.shift_end || '16:00',
-    isActive: row.is_active !== false,
+    isActive: row.is_active !== false && row.is_active !== 0,
     baseSalary: row.base_salary ?? 2000000,
     transportPerDay: row.transport_per_day ?? 10000,
     overtimePerHour: row.overtime_per_hour ?? 8000,
@@ -91,7 +171,7 @@ function mapUserToDb(u) {
     position: u.position || 'Barista',
     role: u.role || 'employee',
     username: (u.username || u.name || u.id).trim().toLowerCase().replace(/\s+/g, ''),
-    password: u.password || '123456',
+    password: u.password || '',
     shift_start: u.shiftStart || '08:00',
     shift_end: u.shiftEnd || '16:00',
     is_active: u.isActive !== false,
@@ -172,33 +252,9 @@ function mapPayslipFromDb(row) {
   };
 }
 
-export async function fetchAllFromSupabase() {
-  if (!isSupabaseConfigured || !supabase) return null;
-
-  const [shopRes, empRes, recRes, leaveRes, kasbonRes, adjRes, slipRes] = await Promise.all([
-    supabase.from('shop_config').select('*').eq('id', 1).maybeSingle(),
-    supabase.from('employees').select('*').order('created_at', { ascending: true }),
-    supabase.from('attendance_records').select('*').order('clock_in_at', { ascending: false }),
-    supabase.from('leave_requests').select('*').order('created_at', { ascending: false }),
-    supabase.from('kasbon_requests').select('*').order('created_at', { ascending: false }),
-    supabase.from('payroll_adjustments').select('*'),
-    supabase.from('payslips').select('*').order('published_at', { ascending: false }),
-  ]);
-
-  const firstError =
-    shopRes.error ||
-    empRes.error ||
-    recRes.error ||
-    leaveRes.error ||
-    adjRes.error ||
-    slipRes.error;
-
-  if (firstError) {
-    throw new Error(firstError.message || 'Gagal memuat data dari Supabase.');
-  }
-
+function normalizeFetchedBundle(raw) {
   const payrollAdjustments = {};
-  for (const row of adjRes.data || []) {
+  for (const row of raw?.payrollAdjustments || []) {
     payrollAdjustments[row.adj_key] = {
       bonus: row.bonus ?? 0,
       bonusNote: row.bonus_note || '',
@@ -209,24 +265,126 @@ export async function fetchAllFromSupabase() {
   }
 
   const users =
-    empRes.data && empRes.data.length > 0
-      ? empRes.data.map(mapUserFromDb)
+    raw?.employees && raw.employees.length > 0
+      ? raw.employees.map(mapUserFromDb)
       : DEFAULT_USERS;
 
   return {
-    shopConfig: mapShopFromDb(shopRes.data),
+    currentUserId: raw?.currentUserId || users[0]?.id || null,
+    shopConfig: mapShopFromDb(raw?.shopConfig),
     users,
-    records: (recRes.data || []).map(mapRecordFromDb),
-    leaveRequests: (leaveRes.data || []).map(mapLeaveFromDb),
-    kasbonRequests: kasbonRes.error ? [] : (kasbonRes.data || []).map(mapKasbonFromDb),
+    records: (raw?.attendanceRecords || []).map(mapRecordFromDb),
+    leaveRequests: (raw?.leaveRequests || []).map(mapLeaveFromDb),
+    kasbonRequests: (raw?.kasbonRequests || []).map(mapKasbonFromDb),
     payrollAdjustments,
-    payslips: (slipRes.data || []).map(mapPayslipFromDb),
+    payslips: (raw?.payslips || []).map(mapPayslipFromDb),
+  };
+}
+
+export async function dbLogin(username, password) {
+  if (isLocalDbEnabled) {
+    const res = await localApi(
+      '/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+      { requireAuth: false }
+    );
+    setSessionToken(res.token);
+    return { token: res.token, user: mapUserFromDb(res.user) };
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    const res = await supabaseRpc('nara_login', {
+      p_username: username,
+      p_password: password,
+    });
+    setSessionToken(res.token);
+    return { token: res.token, user: mapUserFromDb(res.user) };
+  }
+
+  throw makeError('Database belum aktif.');
+}
+
+export async function dbLogout() {
+  const token = getSessionToken();
+  clearSessionToken();
+  if (!token) return;
+
+  try {
+    if (isLocalDbEnabled) {
+      await fetch(`${LOCAL_API_BASE}/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } else if (isSupabaseConfigured && supabase) {
+      await supabase.rpc('nara_logout', { p_token: token });
+    }
+  } catch {
+    // Abaikan error jaringan saat logout
+  }
+}
+
+export async function fetchAllFromSupabase({ monthsBack = 3 } = {}) {
+  const token = getSessionToken();
+  if (!token) return null;
+
+  if (isLocalDbEnabled) {
+    const raw = await localApi(`/all?monthsBack=${encodeURIComponent(monthsBack)}`);
+    return normalizeFetchedBundle(raw);
+  }
+
+  if (!isSupabaseConfigured || !supabase) return null;
+
+  const raw = await supabaseRpc('nara_fetch_all', {
+    p_token: token,
+    p_months_back: Number(monthsBack ?? 3),
+  });
+  return normalizeFetchedBundle(raw);
+}
+
+export async function dbCleanupOldPhotos(days = 90) {
+  if (isLocalDbEnabled) {
+    return localApi('/cleanup-photos', {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    });
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { recordsCleaned: 0, filesDeleted: 0 };
+  }
+
+  const res = await supabaseRpc('nara_cleanup_old_photos', {
+    p_token: getSessionToken(),
+    p_days: Number(days || 90),
+  });
+
+  const urls = Array.isArray(res?.photoUrls) ? res.photoUrls : [];
+  const marker = `/object/public/${PHOTO_BUCKET}/`;
+  const storagePaths = urls
+    .map((u) => {
+      const idx = String(u || '').indexOf(marker);
+      if (idx === -1) return null;
+      return decodeURIComponent(String(u).slice(idx + marker.length).split('?')[0]);
+    })
+    .filter(Boolean);
+
+  let filesDeleted = 0;
+  if (storagePaths.length > 0) {
+    const { data } = await supabase.storage.from(PHOTO_BUCKET).remove(storagePaths);
+    filesDeleted = Array.isArray(data) ? data.length : storagePaths.length;
+  }
+
+  return {
+    cutoffDate: res?.cutoffDate || '',
+    recordsCleaned: Number(res?.recordsCleaned || 0),
+    filesDeleted,
   };
 }
 
 export async function dbSaveShopConfig(cfg) {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('shop_config').upsert({
+  const payload = {
     id: 1,
     shop_name: cfg.shopName || 'Nara Coffe',
     lat: cfg.lat ?? null,
@@ -241,25 +399,45 @@ export async function dbSaveShopConfig(cfg) {
     telegram_chat_id: cfg.telegramChatId || '',
     notify_webhook_url: cfg.notifyWebhookUrl || '',
     updated_at: new Date().toISOString(),
+  };
+  if (isLocalDbEnabled) {
+    await localApi('/shop-config', { method: 'POST', body: JSON.stringify(payload) });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_save_shop_config', {
+    p_token: getSessionToken(),
+    p_payload: payload,
   });
-  if (error) throw new Error(error.message);
 }
 
 export async function dbUpsertEmployee(emp) {
+  const payload = mapUserToDb(emp);
+  if (isLocalDbEnabled) {
+    await localApi('/employees', { method: 'POST', body: JSON.stringify(payload) });
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('employees').upsert(mapUserToDb(emp));
-  if (error) throw new Error(error.message);
+  await supabaseRpc('nara_upsert_employee', {
+    p_token: getSessionToken(),
+    p_payload: payload,
+  });
 }
 
 export async function dbDeleteEmployee(empId) {
+  if (isLocalDbEnabled) {
+    await localApi(`/employees/${encodeURIComponent(empId)}`, { method: 'DELETE' });
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('employees').delete().eq('id', empId);
-  if (error) throw new Error(error.message);
+  await supabaseRpc('nara_delete_employee', {
+    p_token: getSessionToken(),
+    p_emp_id: empId,
+  });
 }
 
 export async function dbUpsertAttendance(rec) {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('attendance_records').upsert({
+  const payload = {
     id: rec.id,
     user_id: rec.userId,
     date_key: rec.dateKey,
@@ -272,35 +450,60 @@ export async function dbUpsertAttendance(rec) {
     gps_accuracy: rec.gpsAccuracy ?? null,
     gps_flag: rec.gpsFlag || '',
     late_minutes: rec.lateMinutes ?? 0,
+  };
+  if (isLocalDbEnabled) {
+    await localApi('/attendance', { method: 'POST', body: JSON.stringify(payload) });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_upsert_attendance', {
+    p_token: getSessionToken(),
+    p_payload: payload,
   });
-  if (error) throw new Error(error.message);
 }
 
 /**
- * Mencatat absen menggunakan waktu server PostgreSQL (anti manipulasi jam HP).
- * Jika fungsi RPC belum dipasang di Supabase, otomatis fallback ke upsert biasa.
+ * Mencatat absen menggunakan waktu server (anti manipulasi jam HP)
+ * dengan identitas user yang diverifikasi dari token sesi di server.
  */
 export async function dbRecordAttendanceServer({
-  userId,
   mode,
   photoUrl,
   distanceMeters,
   gpsAccuracy,
   gpsFlag,
 }) {
+  if (isLocalDbEnabled) {
+    try {
+      const res = await localApi('/attendance/record-server', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode,
+          photoUrl: photoUrl || null,
+          distanceMeters: distanceMeters ?? null,
+          gpsAccuracy: gpsAccuracy ?? null,
+          gpsFlag: gpsFlag || '',
+        }),
+      });
+      return res?.record ? mapRecordFromDb(res.record) : null;
+    } catch {
+      return null;
+    }
+  }
   if (!isSupabaseConfigured || !supabase) return null;
-  const { data, error } = await supabase.rpc('record_attendance_server', {
-    p_user_id: userId,
-    p_mode: mode,
-    p_photo_url: photoUrl || null,
-    p_distance: distanceMeters ?? null,
-    p_gps_accuracy: gpsAccuracy ?? null,
-    p_gps_flag: gpsFlag || '',
-  });
-  if (error) {
+  try {
+    const data = await supabaseRpc('nara_record_attendance', {
+      p_token: getSessionToken(),
+      p_mode: mode,
+      p_photo_url: photoUrl || null,
+      p_distance: distanceMeters ?? null,
+      p_gps_accuracy: gpsAccuracy ?? null,
+      p_gps_flag: gpsFlag || '',
+    });
+    return data ? mapRecordFromDb(data) : null;
+  } catch {
     return null;
   }
-  return data ? mapRecordFromDb(data) : null;
 }
 
 export function subscribeOwnerRealtime({
@@ -308,101 +511,134 @@ export function subscribeOwnerRealtime({
   onLeaveEvent,
   onKasbonEvent,
 }) {
-  if (!isSupabaseConfigured || !supabase) return () => {};
-  const channel = supabase
-    .channel('nara-owner-live')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'attendance_records' },
-      (payload) => {
-        if (payload.new && onAttendanceEvent) {
-          onAttendanceEvent(mapRecordFromDb(payload.new), payload.eventType);
+  if (isLocalDbEnabled && typeof EventSource !== 'undefined') {
+    const token = getSessionToken();
+    if (!token) return () => {};
+    const es = new EventSource(
+      `${LOCAL_API_BASE}/events?token=${encodeURIComponent(token)}`
+    );
+    es.addEventListener('attendance', (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed.record && onAttendanceEvent) {
+          onAttendanceEvent(mapRecordFromDb(parsed.record), parsed.eventType || 'UPSERT');
         }
+      } catch {
+        // ignore malformed event
       }
-    )
-    .on(
-      'postgres_changes',
-      { event: 'INSERT', schema: 'public', table: 'leave_requests' },
-      (payload) => {
-        if (payload.new && onLeaveEvent) {
-          onLeaveEvent(mapLeaveFromDb(payload.new));
+    });
+    es.addEventListener('leave', (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed.record && onLeaveEvent) {
+          onLeaveEvent(mapLeaveFromDb(parsed.record));
         }
+      } catch {
+        // ignore malformed event
       }
-    )
-    .on(
-      'postgres_changes',
-      { event: 'INSERT', schema: 'public', table: 'kasbon_requests' },
-      (payload) => {
-        if (payload.new && onKasbonEvent) {
-          onKasbonEvent(mapKasbonFromDb(payload.new));
+    });
+    es.addEventListener('kasbon', (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed.record && onKasbonEvent) {
+          onKasbonEvent(mapKasbonFromDb(parsed.record));
         }
+      } catch {
+        // ignore malformed event
       }
-    )
-    .subscribe();
+    });
+    return () => es.close();
+  }
 
-  return () => {
-    supabase.removeChannel(channel);
-  };
+  // Pada mode Supabase terproteksi, akses tabel anonim dikunci sehingga
+  // pembaruan Owner dilakukan lewat refresh berkala yang terautentikasi di App.jsx.
+  return () => {};
 }
 
 export async function dbDeleteAttendance(recId) {
+  if (isLocalDbEnabled) {
+    await localApi(`/attendance/${encodeURIComponent(recId)}`, { method: 'DELETE' });
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase
-    .from('attendance_records')
-    .delete()
-    .eq('id', recId);
-  if (error) throw new Error(error.message);
+  await supabaseRpc('nara_delete_attendance', {
+    p_token: getSessionToken(),
+    p_rec_id: recId,
+  });
 }
 
 export async function dbInsertLeave(req) {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('leave_requests').insert({
+  const payload = {
     id: req.id,
-    user_id: req.userId,
     type: req.type,
     date_key: req.dateKey,
     reason: req.reason,
-    status: req.status,
     created_at: req.createdAt,
+  };
+  if (isLocalDbEnabled) {
+    await localApi('/leaves', { method: 'POST', body: JSON.stringify(payload) });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_insert_leave', {
+    p_token: getSessionToken(),
+    p_payload: payload,
   });
-  if (error) throw new Error(error.message);
 }
 
 export async function dbUpdateLeaveStatus(id, status) {
+  if (isLocalDbEnabled) {
+    await localApi(`/leaves/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase
-    .from('leave_requests')
-    .update({ status })
-    .eq('id', id);
-  if (error) throw new Error(error.message);
+  await supabaseRpc('nara_update_leave_status', {
+    p_token: getSessionToken(),
+    p_id: id,
+    p_status: status,
+  });
 }
 
 export async function dbInsertKasbon(req) {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('kasbon_requests').insert({
+  const payload = {
     id: req.id,
-    user_id: req.userId,
     month_key: req.monthKey,
     amount: Number(req.amount || 0),
     reason: req.reason,
-    status: req.status,
     created_at: req.createdAt,
+  };
+  if (isLocalDbEnabled) {
+    await localApi('/kasbon', { method: 'POST', body: JSON.stringify(payload) });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_insert_kasbon', {
+    p_token: getSessionToken(),
+    p_payload: payload,
   });
-  if (error) throw new Error(error.message);
 }
 
 export async function dbUpdateKasbonStatus(id, status) {
+  if (isLocalDbEnabled) {
+    await localApi(`/kasbon/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    return;
+  }
   if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase
-    .from('kasbon_requests')
-    .update({ status })
-    .eq('id', id);
-  if (error) throw new Error(error.message);
+  await supabaseRpc('nara_update_kasbon_status', {
+    p_token: getSessionToken(),
+    p_id: id,
+    p_status: status,
+  });
 }
 
 export async function dbUpsertAdjustment(adjKey, userId, monthKey, adj) {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('payroll_adjustments').upsert({
+  const payload = {
     adj_key: adjKey,
     user_id: userId,
     month_key: monthKey,
@@ -412,13 +648,20 @@ export async function dbUpsertAdjustment(adjKey, userId, monthKey, adj) {
     deduction_note: adj.deductionNote || '',
     extra_overtime_hours: Number(adj.extraOvertimeHours || 0),
     updated_at: new Date().toISOString(),
+  };
+  if (isLocalDbEnabled) {
+    await localApi('/adjustments', { method: 'POST', body: JSON.stringify(payload) });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_upsert_adjustment', {
+    p_token: getSessionToken(),
+    p_payload: payload,
   });
-  if (error) throw new Error(error.message);
 }
 
 export async function dbUpsertPayslip(slip) {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { error } = await supabase.from('payslips').upsert({
+  const payload = {
     id: slip.id,
     user_id: slip.userId,
     employee_name: slip.employeeName,
@@ -438,6 +681,14 @@ export async function dbUpsertPayslip(slip) {
     deduction_note: slip.deductionNote || '',
     net_salary: slip.netSalary,
     published_at: slip.publishedAt,
+  };
+  if (isLocalDbEnabled) {
+    await localApi('/payslips', { method: 'POST', body: JSON.stringify(payload) });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_upsert_payslip', {
+    p_token: getSessionToken(),
+    p_payload: payload,
   });
-  if (error) throw new Error(error.message);
 }

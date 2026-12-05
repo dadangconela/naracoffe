@@ -1,7 +1,9 @@
 -- =========================================================
--- Nara Coffe Attendance - Skema Database & Storage Supabase
+-- Nara Coffe Attendance - Skema Database & Auth Aman Supabase
 -- Jalankan seluruh script ini di Supabase Dashboard > SQL Editor
 -- =========================================================
+
+create extension if not exists pgcrypto;
 
 -- 1. Pengaturan Kedai (1 baris default id = 1)
 create table if not exists public.shop_config (
@@ -21,14 +23,14 @@ create table if not exists public.shop_config (
   updated_at timestamptz not null default now()
 );
 
--- 2. Daftar Karyawan & Owner
+-- 2. Daftar Karyawan & Owner (password disimpan sebagai bcrypt hash)
 create table if not exists public.employees (
   id text primary key,
   name text not null,
   position text not null default 'Barista',
   role text not null check (role in ('employee', 'owner')) default 'employee',
   username text unique,
-  password text not null default '123456',
+  password_hash text,
   shift_start text not null default '08:00',
   shift_end text not null default '16:00',
   is_active boolean not null default true,
@@ -43,6 +45,38 @@ create table if not exists public.employees (
   join_date text default '',
   created_at timestamptz not null default now()
 );
+
+-- Migrasi aman jika database lama masih punya kolom plaintext `password`
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'employees' and column_name = 'password_hash'
+  ) then
+    alter table public.employees add column password_hash text;
+  end if;
+
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'employees' and column_name = 'password'
+  ) then
+    update public.employees
+    set password_hash = crypt(coalesce(nullif(password, ''), '123456'), gen_salt('bf', 10))
+    where password_hash is null;
+    alter table public.employees drop column password;
+  end if;
+end $$;
+
+-- 2b. Sesi Login Server-Side (token disimpan sebagai SHA-256 hash)
+create table if not exists public.auth_sessions (
+  token_hash text primary key,
+  user_id text not null references public.employees(id) on delete cascade,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_auth_sessions_user
+  on public.auth_sessions(user_id);
 
 -- 3. Catatan Absensi Harian
 create table if not exists public.attendance_records (
@@ -75,7 +109,7 @@ create table if not exists public.leave_requests (
   created_at timestamptz not null default now()
 );
 
--- 4b. Pengajuan Kasbon Karyawan (otomatis memotong gaji jika Disetujui)
+-- 4b. Pengajuan Kasbon Karyawan
 create table if not exists public.kasbon_requests (
   id text primary key,
   user_id text not null references public.employees(id) on delete cascade,
@@ -122,27 +156,27 @@ create table if not exists public.payslips (
   published_at timestamptz not null default now()
 );
 
--- 7. Seed Data Awal (hanya masuk jika belum ada)
+-- 7. Seed Data Awal (hanya masuk jika belum ada; password langsung di-hash bcrypt)
 insert into public.shop_config (id, shop_name)
 values (1, 'Nara Coffe')
 on conflict (id) do nothing;
 
-insert into public.employees (id, name, position, role, username, password, shift_start, shift_end)
+insert into public.employees (id, name, position, role, username, password_hash, shift_start, shift_end)
 values
-  ('owner-1', 'Owner', 'Pemilik Kedai', 'owner', 'owner', 'owner123', '08:00', '22:00'),
-  ('emp-1', 'Karyawan 1', 'Barista', 'employee', 'karyawan1', '123456', '08:00', '16:00'),
-  ('emp-2', 'Karyawan 2', 'Barista', 'employee', 'karyawan2', '123456', '10:00', '18:00'),
-  ('emp-3', 'Karyawan 3', 'Kasir / Barista', 'employee', 'karyawan3', '123456', '14:00', '22:00')
+  ('owner-1', 'Owner', 'Pemilik Kedai', 'owner', 'owner', crypt('owner123', gen_salt('bf', 10)), '08:00', '22:00'),
+  ('emp-1', 'Karyawan 1', 'Barista', 'employee', 'karyawan1', crypt('123456', gen_salt('bf', 10)), '08:00', '16:00'),
+  ('emp-2', 'Karyawan 2', 'Barista', 'employee', 'karyawan2', crypt('123456', gen_salt('bf', 10)), '10:00', '18:00'),
+  ('emp-3', 'Karyawan 3', 'Kasir / Barista', 'employee', 'karyawan3', crypt('123456', gen_salt('bf', 10)), '14:00', '22:00')
 on conflict (id) do nothing;
 
--- 8. Hak Akses Schema & Row Level Security (akses anonim aplikasi internal PIN kedai)
-grant usage on schema public to anon, authenticated;
-grant select, insert, update, delete on all tables in schema public to anon, authenticated;
-alter default privileges in schema public
-  grant select, insert, update, delete on tables to anon, authenticated;
+-- 8. Kunci Penuh Akses Langsung ke Tabel (Zero Direct Anon Table Access)
+-- Semua akses data wajib melalui fungsi RPC terverifikasi token di bawah ini.
+revoke all on all tables in schema public from anon, authenticated;
+alter default privileges in schema public revoke all on tables from anon, authenticated;
 
 alter table public.shop_config enable row level security;
 alter table public.employees enable row level security;
+alter table public.auth_sessions enable row level security;
 alter table public.attendance_records enable row level security;
 alter table public.leave_requests enable row level security;
 alter table public.kasbon_requests enable row level security;
@@ -150,25 +184,12 @@ alter table public.payroll_adjustments enable row level security;
 alter table public.payslips enable row level security;
 
 drop policy if exists "nara_all_shop_config" on public.shop_config;
-create policy "nara_all_shop_config" on public.shop_config for all using (true) with check (true);
-
 drop policy if exists "nara_all_employees" on public.employees;
-create policy "nara_all_employees" on public.employees for all using (true) with check (true);
-
 drop policy if exists "nara_all_attendance" on public.attendance_records;
-create policy "nara_all_attendance" on public.attendance_records for all using (true) with check (true);
-
 drop policy if exists "nara_all_leaves" on public.leave_requests;
-create policy "nara_all_leaves" on public.leave_requests for all using (true) with check (true);
-
 drop policy if exists "nara_all_kasbon" on public.kasbon_requests;
-create policy "nara_all_kasbon" on public.kasbon_requests for all using (true) with check (true);
-
 drop policy if exists "nara_all_adjustments" on public.payroll_adjustments;
-create policy "nara_all_adjustments" on public.payroll_adjustments for all using (true) with check (true);
-
 drop policy if exists "nara_all_payslips" on public.payslips;
-create policy "nara_all_payslips" on public.payslips for all using (true) with check (true);
 
 -- 9. Storage Bucket untuk Foto Selfie Absen & Foto Profil (<= 100 KB)
 insert into storage.buckets (id, name, public)
@@ -190,11 +211,385 @@ create policy "nara_photos_update"
   on storage.objects for update
   using (bucket_id = 'attendance-photos');
 
+drop policy if exists "nara_photos_delete" on storage.objects;
+create policy "nara_photos_delete"
+  on storage.objects for delete
+  using (bucket_id = 'attendance-photos');
 
--- 10. Fungsi Server-Side Timestamp (Anti Manipulasi Jam HP)
--- Menggunakan waktu server PostgreSQL (zona waktu Asia/Jakarta) untuk jam masuk, pulang, dan telat
-create or replace function public.record_attendance_server(
-  p_user_id text,
+-- 10. Helper Internal Verifikasi Sesi & Role (tidak diekspos langsung ke anon)
+create or replace function public._nara_require_session(p_token text)
+returns public.employees
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_hash text;
+  v_emp public.employees;
+begin
+  if coalesce(trim(p_token), '') = '' then
+    raise exception 'Sesi tidak ditemukan. Silakan masuk kembali.' using errcode = '28000';
+  end if;
+
+  v_hash := encode(digest(p_token, 'sha256'), 'hex');
+
+  select e.*
+  into v_emp
+  from public.auth_sessions s
+  join public.employees e on e.id = s.user_id
+  where s.token_hash = v_hash
+    and s.expires_at > now();
+
+  if not found then
+    raise exception 'Sesi berakhir atau tidak valid. Silakan masuk kembali.' using errcode = '28000';
+  end if;
+
+  return v_emp;
+end;
+$$;
+
+revoke all on function public._nara_require_session(text) from public, anon, authenticated;
+
+create or replace function public._nara_emp_public_json(e public.employees)
+returns jsonb
+language sql
+immutable
+as $$
+  select jsonb_build_object(
+    'id', e.id,
+    'name', e.name,
+    'position', e.position,
+    'role', e.role,
+    'username', e.username,
+    'shift_start', e.shift_start,
+    'shift_end', e.shift_end,
+    'is_active', e.is_active,
+    'base_salary', e.base_salary,
+    'transport_per_day', e.transport_per_day,
+    'overtime_per_hour', e.overtime_per_hour,
+    'photo_url', e.photo_url,
+    'birth_place', e.birth_place,
+    'birth_date', e.birth_date,
+    'address', e.address,
+    'phone', e.phone,
+    'join_date', e.join_date,
+    'created_at', e.created_at
+  );
+$$;
+
+revoke all on function public._nara_emp_public_json(public.employees) from public, anon, authenticated;
+
+-- 11. RPC Autentikasi (Login & Logout)
+create or replace function public.nara_login(p_username text, p_password text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_clean text := lower(trim(coalesce(p_username, '')));
+  v_emp public.employees;
+  v_token text;
+  v_hash text;
+begin
+  if v_clean = '' or coalesce(p_password, '') = '' then
+    raise exception 'Masukkan username dan password Anda.';
+  end if;
+
+  select * into v_emp
+  from public.employees
+  where lower(username) = v_clean;
+
+  if not found or v_emp.password_hash is null or crypt(p_password, v_emp.password_hash) <> v_emp.password_hash then
+    raise exception 'Username atau password salah. Periksa kembali data login Anda.';
+  end if;
+
+  if v_emp.is_active = false and v_emp.role <> 'owner' then
+    raise exception 'Akun Anda sedang nonaktif. Hubungi Owner untuk mengaktifkan kembali.';
+  end if;
+
+  -- Bersihkan sesi kedaluwarsa
+  delete from public.auth_sessions where expires_at <= now();
+
+  v_token := encode(gen_random_bytes(32), 'hex');
+  v_hash := encode(digest(v_token, 'sha256'), 'hex');
+
+  insert into public.auth_sessions (token_hash, user_id, expires_at)
+  values (v_hash, v_emp.id, now() + interval '30 days');
+
+  return jsonb_build_object(
+    'token', v_token,
+    'user', public._nara_emp_public_json(v_emp)
+  );
+end;
+$$;
+
+create or replace function public.nara_logout(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if coalesce(trim(p_token), '') <> '' then
+    delete from public.auth_sessions
+    where token_hash = encode(digest(p_token, 'sha256'), 'hex');
+  end if;
+end;
+$$;
+
+-- 12. RPC Muat Data Sesuai Role (RBAC + hemat egress: default 3 bulan terakhir)
+create or replace function public.nara_fetch_all(p_token text, p_months_back integer default 3)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+  v_shop public.shop_config;
+  v_shop_json jsonb;
+  v_months integer := coalesce(p_months_back, 3);
+  v_cutoff_date text := null;
+  v_cutoff_month text := null;
+begin
+  select * into v_shop from public.shop_config where id = 1;
+
+  if v_months > 0 then
+    v_cutoff_date := to_char(((now() at time zone 'Asia/Jakarta')::date - make_interval(months => v_months)), 'YYYY-MM-DD');
+    v_cutoff_month := left(v_cutoff_date, 7);
+  end if;
+
+  if v_me.role = 'owner' then
+    v_shop_json := to_jsonb(v_shop);
+    return jsonb_build_object(
+      'currentUserId', v_me.id,
+      'shopConfig', v_shop_json,
+      'employees', coalesce((
+        select jsonb_agg(public._nara_emp_public_json(e) order by e.created_at asc, e.id asc)
+        from public.employees e
+      ), '[]'::jsonb),
+      'attendanceRecords', coalesce((
+        select jsonb_agg(to_jsonb(r) order by r.clock_in_at desc)
+        from public.attendance_records r
+        where v_cutoff_date is null or r.date_key >= v_cutoff_date
+      ), '[]'::jsonb),
+      'leaveRequests', coalesce((
+        select jsonb_agg(to_jsonb(l) order by l.created_at desc)
+        from public.leave_requests l
+        where v_cutoff_date is null or l.date_key >= v_cutoff_date or l.status = 'Menunggu'
+      ), '[]'::jsonb),
+      'kasbonRequests', coalesce((
+        select jsonb_agg(to_jsonb(k) order by k.created_at desc)
+        from public.kasbon_requests k
+        where v_cutoff_month is null or k.month_key >= v_cutoff_month or k.status = 'Menunggu'
+      ), '[]'::jsonb),
+      'payrollAdjustments', coalesce((
+        select jsonb_agg(to_jsonb(a))
+        from public.payroll_adjustments a
+        where v_cutoff_month is null or a.month_key >= v_cutoff_month
+      ), '[]'::jsonb),
+      'payslips', coalesce((
+        select jsonb_agg(to_jsonb(p) order by p.published_at desc)
+        from public.payslips p
+        where v_cutoff_month is null or p.month_key >= v_cutoff_month
+      ), '[]'::jsonb)
+    );
+  else
+    -- Karyawan tidak menerima telegram_bot_token / webhook_url maupun data karyawan lain
+    v_shop_json := jsonb_build_object(
+      'id', v_shop.id,
+      'shop_name', v_shop.shop_name,
+      'lat', v_shop.lat,
+      'lng', v_shop.lng,
+      'radius_meters', v_shop.radius_meters,
+      'late_tolerance_minutes', v_shop.late_tolerance_minutes,
+      'default_base_salary', v_shop.default_base_salary,
+      'default_transport_per_day', v_shop.default_transport_per_day,
+      'default_overtime_per_hour', v_shop.default_overtime_per_hour,
+      'enable_browser_notif', false,
+      'telegram_bot_token', '',
+      'telegram_chat_id', '',
+      'notify_webhook_url', ''
+    );
+
+    return jsonb_build_object(
+      'currentUserId', v_me.id,
+      'shopConfig', v_shop_json,
+      'employees', jsonb_build_array(public._nara_emp_public_json(v_me)),
+      'attendanceRecords', coalesce((
+        select jsonb_agg(to_jsonb(r) order by r.clock_in_at desc)
+        from public.attendance_records r
+        where r.user_id = v_me.id
+          and (v_cutoff_date is null or r.date_key >= v_cutoff_date)
+      ), '[]'::jsonb),
+      'leaveRequests', coalesce((
+        select jsonb_agg(to_jsonb(l) order by l.created_at desc)
+        from public.leave_requests l
+        where l.user_id = v_me.id
+          and (v_cutoff_date is null or l.date_key >= v_cutoff_date or l.status = 'Menunggu')
+      ), '[]'::jsonb),
+      'kasbonRequests', coalesce((
+        select jsonb_agg(to_jsonb(k) order by k.created_at desc)
+        from public.kasbon_requests k
+        where k.user_id = v_me.id
+          and (v_cutoff_month is null or k.month_key >= v_cutoff_month or k.status = 'Menunggu')
+      ), '[]'::jsonb),
+      'payrollAdjustments', '[]'::jsonb,
+      'payslips', coalesce((
+        select jsonb_agg(to_jsonb(p) order by p.published_at desc)
+        from public.payslips p
+        where p.user_id = v_me.id
+          and (v_cutoff_month is null or p.month_key >= v_cutoff_month)
+      ), '[]'::jsonb)
+    );
+  end if;
+end;
+$$;
+
+-- 13. RPC Pengaturan Kedai (Owner Only)
+create or replace function public.nara_save_shop_config(p_token text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat mengubah pengaturan kedai.' using errcode = '42501';
+  end if;
+
+  insert into public.shop_config (
+    id, shop_name, lat, lng, radius_meters, late_tolerance_minutes,
+    default_base_salary, default_transport_per_day, default_overtime_per_hour,
+    enable_browser_notif, telegram_bot_token, telegram_chat_id, notify_webhook_url, updated_at
+  ) values (
+    1,
+    coalesce(nullif(p_payload->>'shop_name', ''), 'Nara Coffe'),
+    nullif(p_payload->>'lat', '')::double precision,
+    nullif(p_payload->>'lng', '')::double precision,
+    coalesce((p_payload->>'radius_meters')::integer, 50),
+    coalesce((p_payload->>'late_tolerance_minutes')::integer, 10),
+    coalesce((p_payload->>'default_base_salary')::integer, 2000000),
+    coalesce((p_payload->>'default_transport_per_day')::integer, 10000),
+    coalesce((p_payload->>'default_overtime_per_hour')::integer, 8000),
+    coalesce((p_payload->>'enable_browser_notif')::boolean, false),
+    coalesce(p_payload->>'telegram_bot_token', ''),
+    coalesce(p_payload->>'telegram_chat_id', ''),
+    coalesce(p_payload->>'notify_webhook_url', ''),
+    now()
+  )
+  on conflict (id) do update set
+    shop_name = excluded.shop_name,
+    lat = excluded.lat,
+    lng = excluded.lng,
+    radius_meters = excluded.radius_meters,
+    late_tolerance_minutes = excluded.late_tolerance_minutes,
+    default_base_salary = excluded.default_base_salary,
+    default_transport_per_day = excluded.default_transport_per_day,
+    default_overtime_per_hour = excluded.default_overtime_per_hour,
+    enable_browser_notif = excluded.enable_browser_notif,
+    telegram_bot_token = excluded.telegram_bot_token,
+    telegram_chat_id = excluded.telegram_chat_id,
+    notify_webhook_url = excluded.notify_webhook_url,
+    updated_at = now();
+end;
+$$;
+
+-- 14. RPC Kelola Karyawan (Owner Only + Hash Password Bcrypt)
+create or replace function public.nara_upsert_employee(p_token text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+  v_raw_pw text := trim(coalesce(p_payload->>'password', ''));
+  v_new_hash text;
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat mengelola data karyawan.' using errcode = '42501';
+  end if;
+
+  if v_raw_pw <> '' then
+    v_new_hash := crypt(v_raw_pw, gen_salt('bf', 10));
+  end if;
+
+  insert into public.employees (
+    id, name, position, role, username, password_hash, shift_start, shift_end,
+    is_active, base_salary, transport_per_day, overtime_per_hour,
+    photo_url, birth_place, birth_date, address, phone, join_date
+  ) values (
+    p_payload->>'id',
+    p_payload->>'name',
+    coalesce(nullif(p_payload->>'position', ''), 'Barista'),
+    coalesce(nullif(p_payload->>'role', ''), 'employee'),
+    lower(trim(p_payload->>'username')),
+    coalesce(v_new_hash, crypt('123456', gen_salt('bf', 10))),
+    coalesce(nullif(p_payload->>'shift_start', ''), '08:00'),
+    coalesce(nullif(p_payload->>'shift_end', ''), '16:00'),
+    coalesce((p_payload->>'is_active')::boolean, true),
+    coalesce((p_payload->>'base_salary')::integer, 2000000),
+    coalesce((p_payload->>'transport_per_day')::integer, 10000),
+    coalesce((p_payload->>'overtime_per_hour')::integer, 8000),
+    coalesce(p_payload->>'photo_url', ''),
+    coalesce(p_payload->>'birth_place', ''),
+    coalesce(p_payload->>'birth_date', ''),
+    coalesce(p_payload->>'address', ''),
+    coalesce(p_payload->>'phone', ''),
+    coalesce(p_payload->>'join_date', '')
+  )
+  on conflict (id) do update set
+    name = excluded.name,
+    position = excluded.position,
+    role = excluded.role,
+    username = excluded.username,
+    password_hash = coalesce(v_new_hash, public.employees.password_hash),
+    shift_start = excluded.shift_start,
+    shift_end = excluded.shift_end,
+    is_active = excluded.is_active,
+    base_salary = excluded.base_salary,
+    transport_per_day = excluded.transport_per_day,
+    overtime_per_hour = excluded.overtime_per_hour,
+    photo_url = excluded.photo_url,
+    birth_place = excluded.birth_place,
+    birth_date = excluded.birth_date,
+    address = excluded.address,
+    phone = excluded.phone,
+    join_date = excluded.join_date;
+
+  -- Jika karyawan dinonaktifkan, cabut semua sesi aktifnya
+  if coalesce((p_payload->>'is_active')::boolean, true) = false then
+    delete from public.auth_sessions where user_id = p_payload->>'id';
+  end if;
+end;
+$$;
+
+create or replace function public.nara_delete_employee(p_token text, p_emp_id text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat menghapus karyawan.' using errcode = '42501';
+  end if;
+  if p_emp_id = v_me.id then
+    raise exception 'Akun Owner aktif tidak dapat dihapus.';
+  end if;
+  delete from public.employees where id = p_emp_id;
+end;
+$$;
+
+-- 15. RPC Absensi Server-Side (identitas diambil dari token sesi, bukan dari client)
+create or replace function public.nara_record_attendance(
+  p_token text,
   p_mode text,
   p_photo_url text,
   p_distance integer,
@@ -204,25 +599,29 @@ create or replace function public.record_attendance_server(
 returns public.attendance_records
 language plpgsql
 security definer
+set search_path = public, extensions
 as $$
 declare
+  v_me public.employees := public._nara_require_session(p_token);
   v_now timestamptz := now();
   v_wib timestamp := v_now at time zone 'Asia/Jakarta';
   v_date_key text := to_char(v_wib, 'YYYY-MM-DD');
-  v_id text := p_user_id || '-' || v_date_key;
-  v_shift_start text;
+  v_id text := v_me.id || '-' || v_date_key;
   v_tolerance integer := 10;
   v_scheduled timestamp;
   v_diff_min integer := 0;
   v_late integer := 0;
   v_result public.attendance_records;
 begin
-  select shift_start into v_shift_start from public.employees where id = p_user_id;
+  if v_me.is_active = false then
+    raise exception 'Akun nonaktif tidak dapat melakukan absensi.' using errcode = '42501';
+  end if;
+
   select coalesce(late_tolerance_minutes, 10) into v_tolerance from public.shop_config where id = 1;
 
   if p_mode = 'in' then
-    if v_shift_start is not null then
-      v_scheduled := to_timestamp(v_date_key || ' ' || v_shift_start, 'YYYY-MM-DD HH24:MI');
+    if v_me.shift_start is not null then
+      v_scheduled := to_timestamp(v_date_key || ' ' || v_me.shift_start, 'YYYY-MM-DD HH24:MI');
       v_diff_min := floor(extract(epoch from (v_wib - v_scheduled)) / 60);
       if v_diff_min > v_tolerance then
         v_late := v_diff_min;
@@ -232,9 +631,8 @@ begin
     insert into public.attendance_records (
       id, user_id, date_key, clock_in_at, clock_in_photo, clock_in_distance,
       gps_accuracy, gps_flag, late_minutes
-    )
-    values (
-      v_id, p_user_id, v_date_key, v_now, p_photo_url, p_distance,
+    ) values (
+      v_id, v_me.id, v_date_key, v_now, p_photo_url, p_distance,
       p_gps_accuracy, coalesce(p_gps_flag, ''), v_late
     )
     on conflict (id) do update set
@@ -262,28 +660,299 @@ begin
 end;
 $$;
 
-grant execute on function public.record_attendance_server(text, text, text, integer, integer, text)
-  to anon, authenticated;
-
--- 11. Aktifkan Supabase Realtime agar Dashboard Owner update otomatis
-do $$
+create or replace function public.nara_upsert_attendance(p_token text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
 begin
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and tablename = 'attendance_records'
-  ) then
-    alter publication supabase_realtime add table public.attendance_records;
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat melakukan koreksi absen manual.' using errcode = '42501';
   end if;
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and tablename = 'leave_requests'
-  ) then
-    alter publication supabase_realtime add table public.leave_requests;
+
+  insert into public.attendance_records (
+    id, user_id, date_key, clock_in_at, clock_in_photo, clock_in_distance,
+    clock_out_at, clock_out_photo, clock_out_distance, gps_accuracy, gps_flag, late_minutes
+  ) values (
+    p_payload->>'id',
+    p_payload->>'user_id',
+    p_payload->>'date_key',
+    (p_payload->>'clock_in_at')::timestamptz,
+    nullif(p_payload->>'clock_in_photo', ''),
+    nullif(p_payload->>'clock_in_distance', '')::integer,
+    nullif(p_payload->>'clock_out_at', '')::timestamptz,
+    nullif(p_payload->>'clock_out_photo', ''),
+    nullif(p_payload->>'clock_out_distance', '')::integer,
+    nullif(p_payload->>'gps_accuracy', '')::integer,
+    coalesce(p_payload->>'gps_flag', ''),
+    coalesce((p_payload->>'late_minutes')::integer, 0)
+  )
+  on conflict (id) do update set
+    clock_in_at = excluded.clock_in_at,
+    clock_in_photo = excluded.clock_in_photo,
+    clock_in_distance = excluded.clock_in_distance,
+    clock_out_at = excluded.clock_out_at,
+    clock_out_photo = excluded.clock_out_photo,
+    clock_out_distance = excluded.clock_out_distance,
+    gps_accuracy = excluded.gps_accuracy,
+    gps_flag = excluded.gps_flag,
+    late_minutes = excluded.late_minutes;
+end;
+$$;
+
+create or replace function public.nara_delete_attendance(p_token text, p_rec_id text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat menghapus catatan absen.' using errcode = '42501';
   end if;
-  if not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime' and tablename = 'kasbon_requests'
-  ) then
-    alter publication supabase_realtime add table public.kasbon_requests;
+  delete from public.attendance_records where id = p_rec_id;
+end;
+$$;
+
+-- 16. RPC Izin, Kasbon, Penyesuaian Gaji & Slip Gaji
+create or replace function public.nara_insert_leave(p_token text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  insert into public.leave_requests (id, user_id, type, date_key, reason, status, created_at)
+  values (
+    p_payload->>'id',
+    v_me.id,
+    p_payload->>'type',
+    p_payload->>'date_key',
+    p_payload->>'reason',
+    'Menunggu',
+    coalesce(nullif(p_payload->>'created_at', '')::timestamptz, now())
+  );
+end;
+$$;
+
+create or replace function public.nara_update_leave_status(p_token text, p_id text, p_status text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat memproses pengajuan izin.' using errcode = '42501';
   end if;
-end $$;
+  update public.leave_requests set status = p_status where id = p_id;
+end;
+$$;
+
+create or replace function public.nara_insert_kasbon(p_token text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  insert into public.kasbon_requests (id, user_id, month_key, amount, reason, status, created_at)
+  values (
+    p_payload->>'id',
+    v_me.id,
+    p_payload->>'month_key',
+    greatest(0, coalesce((p_payload->>'amount')::integer, 0)),
+    coalesce(p_payload->>'reason', ''),
+    'Menunggu',
+    coalesce(nullif(p_payload->>'created_at', '')::timestamptz, now())
+  );
+end;
+$$;
+
+create or replace function public.nara_update_kasbon_status(p_token text, p_id text, p_status text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat memproses pengajuan kasbon.' using errcode = '42501';
+  end if;
+  update public.kasbon_requests set status = p_status where id = p_id;
+end;
+$$;
+
+create or replace function public.nara_upsert_adjustment(p_token text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat mengubah penyesuaian gaji.' using errcode = '42501';
+  end if;
+
+  insert into public.payroll_adjustments (
+    adj_key, user_id, month_key, bonus, bonus_note, deduction, deduction_note, extra_overtime_hours, updated_at
+  ) values (
+    p_payload->>'adj_key',
+    p_payload->>'user_id',
+    p_payload->>'month_key',
+    coalesce((p_payload->>'bonus')::integer, 0),
+    coalesce(p_payload->>'bonus_note', ''),
+    coalesce((p_payload->>'deduction')::integer, 0),
+    coalesce(p_payload->>'deduction_note', ''),
+    coalesce((p_payload->>'extra_overtime_hours')::integer, 0),
+    now()
+  )
+  on conflict (adj_key) do update set
+    bonus = excluded.bonus,
+    bonus_note = excluded.bonus_note,
+    deduction = excluded.deduction,
+    deduction_note = excluded.deduction_note,
+    extra_overtime_hours = excluded.extra_overtime_hours,
+    updated_at = now();
+end;
+$$;
+
+create or replace function public.nara_upsert_payslip(p_token text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat menerbitkan slip gaji.' using errcode = '42501';
+  end if;
+
+  insert into public.payslips (
+    id, user_id, employee_name, employee_position, month_key,
+    present_days, overtime_hours, base_salary, transport_per_day, transport_total,
+    overtime_per_hour, overtime_total, bonus, bonus_note, kasbon_total,
+    deduction, deduction_note, net_salary, published_at
+  ) values (
+    p_payload->>'id',
+    p_payload->>'user_id',
+    p_payload->>'employee_name',
+    coalesce(nullif(p_payload->>'employee_position', ''), 'Barista'),
+    p_payload->>'month_key',
+    coalesce((p_payload->>'present_days')::integer, 0),
+    coalesce((p_payload->>'overtime_hours')::integer, 0),
+    coalesce((p_payload->>'base_salary')::integer, 0),
+    coalesce((p_payload->>'transport_per_day')::integer, 0),
+    coalesce((p_payload->>'transport_total')::integer, 0),
+    coalesce((p_payload->>'overtime_per_hour')::integer, 0),
+    coalesce((p_payload->>'overtime_total')::integer, 0),
+    coalesce((p_payload->>'bonus')::integer, 0),
+    coalesce(p_payload->>'bonus_note', ''),
+    coalesce((p_payload->>'kasbon_total')::integer, 0),
+    coalesce((p_payload->>'deduction')::integer, 0),
+    coalesce(p_payload->>'deduction_note', ''),
+    coalesce((p_payload->>'net_salary')::integer, 0),
+    coalesce(nullif(p_payload->>'published_at', '')::timestamptz, now())
+  )
+  on conflict (id) do update set
+    employee_name = excluded.employee_name,
+    employee_position = excluded.employee_position,
+    present_days = excluded.present_days,
+    overtime_hours = excluded.overtime_hours,
+    base_salary = excluded.base_salary,
+    transport_per_day = excluded.transport_per_day,
+    transport_total = excluded.transport_total,
+    overtime_per_hour = excluded.overtime_per_hour,
+    overtime_total = excluded.overtime_total,
+    bonus = excluded.bonus,
+    bonus_note = excluded.bonus_note,
+    kasbon_total = excluded.kasbon_total,
+    deduction = excluded.deduction,
+    deduction_note = excluded.deduction_note,
+    net_salary = excluded.net_salary,
+    published_at = excluded.published_at;
+end;
+$$;
+
+-- 17. RPC Retensi Foto Selfie (> N hari) - Owner Only
+-- Menghapus referensi foto lama agar Storage 1 GB tidak penuh; jam absen & gaji tetap utuh.
+create or replace function public.nara_cleanup_old_photos(p_token text, p_days integer default 90)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_me public.employees := public._nara_require_session(p_token);
+  v_days integer := greatest(7, coalesce(p_days, 90));
+  v_cutoff text := to_char(((now() at time zone 'Asia/Jakarta')::date - v_days), 'YYYY-MM-DD');
+  v_urls text[] := '{}';
+  v_updated integer := 0;
+begin
+  if v_me.role <> 'owner' then
+    raise exception 'Hanya Owner yang dapat membersihkan foto lama.' using errcode = '42501';
+  end if;
+
+  select coalesce(array_agg(u), '{}') into v_urls
+  from (
+    select clock_in_photo as u from public.attendance_records
+    where date_key < v_cutoff and clock_in_photo is not null and clock_in_photo <> ''
+    union all
+    select clock_out_photo as u from public.attendance_records
+    where date_key < v_cutoff and clock_out_photo is not null and clock_out_photo <> ''
+  ) t;
+
+  update public.attendance_records
+  set clock_in_photo = null, clock_out_photo = null
+  where date_key < v_cutoff
+    and (clock_in_photo is not null or clock_out_photo is not null);
+
+  get diagnostics v_updated = row_count;
+
+  return jsonb_build_object(
+    'cutoffDate', v_cutoff,
+    'recordsCleaned', v_updated,
+    'photoUrls', to_jsonb(v_urls)
+  );
+end;
+$$;
+
+-- Izinkan eksekusi hanya untuk fungsi RPC publik yang terverifikasi
+grant usage on schema public to anon, authenticated;
+grant execute on function public.nara_login(text, text) to anon, authenticated;
+grant execute on function public.nara_logout(text) to anon, authenticated;
+grant execute on function public.nara_fetch_all(text, integer) to anon, authenticated;
+grant execute on function public.nara_save_shop_config(text, jsonb) to anon, authenticated;
+grant execute on function public.nara_upsert_employee(text, jsonb) to anon, authenticated;
+grant execute on function public.nara_delete_employee(text, text) to anon, authenticated;
+grant execute on function public.nara_record_attendance(text, text, text, integer, integer, text) to anon, authenticated;
+grant execute on function public.nara_upsert_attendance(text, jsonb) to anon, authenticated;
+grant execute on function public.nara_delete_attendance(text, text) to anon, authenticated;
+grant execute on function public.nara_insert_leave(text, jsonb) to anon, authenticated;
+grant execute on function public.nara_update_leave_status(text, text, text) to anon, authenticated;
+grant execute on function public.nara_insert_kasbon(text, jsonb) to anon, authenticated;
+grant execute on function public.nara_update_kasbon_status(text, text, text) to anon, authenticated;
+grant execute on function public.nara_upsert_adjustment(text, jsonb) to anon, authenticated;
+grant execute on function public.nara_upsert_payslip(text, jsonb) to anon, authenticated;
+grant execute on function public.nara_cleanup_old_photos(text, integer) to anon, authenticated;
+
+-- Hapus fungsi RPC lama yang tidak memverifikasi sesi atau signature lama
+drop function if exists public.record_attendance_server(text, text, text, integer, integer, text);
+drop function if exists public.nara_fetch_all(text);

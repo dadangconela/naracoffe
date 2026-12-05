@@ -22,8 +22,8 @@ export default function AccountSwitcherSheet({
       aria-modal="true"
       aria-labelledby="switcher-title"
     >
-      <div className="sheet-enter w-full max-w-md rounded-t-2xl sm:rounded-2xl bg-[var(--surface-white)] border border-[var(--border-subtle)] shadow-xl safe-bottom">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
+      <div className="sheet-enter w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--surface-white)] border border-[var(--border-subtle)] shadow-xl safe-bottom">
+        <div className="sticky top-0 z-10 flex items-center justify-between bg-[var(--surface-white)] px-5 py-4 border-b border-[var(--border-subtle)]">
           <div>
             <h2
               id="switcher-title"

@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { IconAlert } from './Icons';
 
-export default function LoginScreen({ users, shopName = 'Nara Coffe', onLoginSuccess }) {
+export default function LoginScreen({ shopName = 'Nara Coffe', onLogin }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
@@ -17,22 +18,20 @@ export default function LoginScreen({ users, shopName = 'Nara Coffe', onLoginSuc
       return;
     }
 
-    const matched = users.find(
-      (u) =>
-        (u.username || '').trim().toLowerCase() === cleanUsername &&
-        String(u.password || '') === password
-    );
-
-    if (!matched) {
-      setError('Username atau password salah. Periksa kembali data login Anda.');
-      return;
+    setSubmitting(true);
+    try {
+      await onLogin(cleanUsername, password);
+    } catch (err) {
+      setError(
+        err?.message || 'Username atau password salah. Periksa kembali data login Anda.'
+      );
+    } finally {
+      setSubmitting(false);
     }
-
-    onLoginSuccess(matched.id);
   };
 
   return (
-    <div className="app-shell mx-auto w-full max-w-md sm:my-4 sm:min-h-[calc(100dvh-2rem)] sm:rounded-[28px] sm:border sm:border-[var(--border-subtle)] sm:shadow-xl flex flex-col justify-between overflow-hidden">
+    <div className="app-shell mx-auto w-full max-w-md sm:my-4 sm:min-h-[calc(100dvh-2rem)] sm:rounded-[28px] sm:border sm:border-[var(--border-subtle)] sm:shadow-xl flex flex-col justify-between overflow-x-clip">
       <div className="hero-header-green rounded-b-[32px] px-6 pt-14 pb-18 text-center text-white space-y-3">
         <img
           src="/logo.png"
@@ -61,7 +60,7 @@ export default function LoginScreen({ users, shopName = 'Nara Coffe', onLoginSuc
               Masuk ke Akun
             </h2>
             <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-              Akun akan tetap tersimpan di perangkat ini setelah masuk.
+              Akun akan tetap tersimpan aman di perangkat ini setelah masuk.
             </p>
           </div>
 
@@ -77,13 +76,14 @@ export default function LoginScreen({ users, shopName = 'Nara Coffe', onLoginSuc
               type="text"
               autoComplete="username"
               autoCapitalize="none"
+              disabled={submitting}
               value={username}
               onChange={(e) => {
                 setUsername(e.target.value);
                 setError('');
               }}
               placeholder="Masukkan username"
-              className="w-full min-h-12 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3.5 text-sm text-[var(--ink-primary)]"
+              className="w-full min-h-12 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3.5 text-sm text-[var(--ink-primary)] disabled:opacity-60"
             />
           </div>
 
@@ -99,18 +99,20 @@ export default function LoginScreen({ users, shopName = 'Nara Coffe', onLoginSuc
                 id="login-password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
+                disabled={submitting}
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
                   setError('');
                 }}
                 placeholder="Masukkan password"
-                className="w-full min-w-0 bg-transparent py-2 text-sm text-[var(--ink-primary)] focus:outline-none"
+                className="w-full min-w-0 bg-transparent py-2 text-sm text-[var(--ink-primary)] focus:outline-none disabled:opacity-60"
               />
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => setShowPassword((prev) => !prev)}
-                className="press-feedback min-h-9 rounded-lg px-2.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)] hover:text-[var(--ink-primary)]"
+                className="press-feedback min-h-11 min-w-11 shrink-0 rounded-lg px-3 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)] hover:text-[var(--ink-primary)]"
               >
                 {showPassword ? 'Sembunyi' : 'Lihat'}
               </button>
@@ -129,9 +131,10 @@ export default function LoginScreen({ users, shopName = 'Nara Coffe', onLoginSuc
 
           <button
             type="submit"
-            className="press-feedback w-full min-h-12 rounded-xl bg-[var(--brand-green)] px-4 py-3 text-sm font-bold text-white hover:bg-[var(--brand-green-dark)]"
+            disabled={submitting}
+            className="press-feedback w-full min-h-12 rounded-xl bg-[var(--brand-green)] px-4 py-3 text-sm font-bold text-white hover:bg-[var(--brand-green-dark)] disabled:opacity-60"
           >
-            Masuk
+            {submitting ? 'Memeriksa...' : 'Masuk'}
           </button>
         </form>
       </main>

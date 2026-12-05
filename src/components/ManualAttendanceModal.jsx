@@ -76,8 +76,8 @@ export default function ManualAttendanceModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="sheet-enter w-full max-w-md rounded-t-2xl sm:rounded-2xl bg-[var(--surface-white)] border border-[var(--border-subtle)] shadow-xl safe-bottom">
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[var(--border-subtle)]">
+      <div className="sheet-enter w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--surface-white)] border border-[var(--border-subtle)] shadow-xl safe-bottom">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 bg-[var(--surface-white)] px-5 py-4 border-b border-[var(--border-subtle)]">
           <div>
             <h2
               id="manual-att-title"
@@ -105,7 +105,7 @@ export default function ManualAttendanceModal({
           </p>
 
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label
                 htmlFor="man-in"
                 className="block text-xs font-semibold text-[var(--ink-primary)]"
@@ -117,10 +117,10 @@ export default function ManualAttendanceModal({
                 type="time"
                 value={clockInTime}
                 onChange={(e) => setClockInTime(e.target.value)}
-                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+                className="w-full min-w-0 min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
               />
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label
                 htmlFor="man-out"
                 className="block text-xs font-semibold text-[var(--ink-primary)]"
@@ -132,7 +132,7 @@ export default function ManualAttendanceModal({
                 type="time"
                 value={clockOutTime}
                 onChange={(e) => setClockOutTime(e.target.value)}
-                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+                className="w-full min-w-0 min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
               />
             </div>
           </div>

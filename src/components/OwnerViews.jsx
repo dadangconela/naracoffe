@@ -114,7 +114,7 @@ export function OwnerToday({
           <button
             type="button"
             onClick={() => onNavigateTab('settings')}
-            className="press-feedback inline-flex items-center gap-1.5 rounded-xl bg-white/15 border border-white/25 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 min-h-10"
+            className="press-feedback inline-flex items-center gap-1.5 rounded-xl bg-white/15 border border-white/25 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25 min-h-11 shrink-0"
           >
             <IconSettings className="w-3.5 h-3.5" />
             Atur GPS
@@ -184,7 +184,7 @@ export function OwnerToday({
                         rec: null,
                       })
                     }
-                    className="press-feedback shrink-0 min-h-9 rounded-lg bg-[var(--accent-coffee)] px-2.5 py-1 text-[11px] font-bold text-white"
+                    className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--accent-coffee)] px-3.5 py-2 text-xs font-bold text-white"
                   >
                     Catat
                   </button>
@@ -207,7 +207,7 @@ export function OwnerToday({
                         rec: item.rec,
                       })
                     }
-                    className="press-feedback shrink-0 min-h-9 rounded-lg bg-[var(--brand-green)] px-2.5 py-1 text-[11px] font-bold text-white"
+                    className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--brand-green)] px-3.5 py-2 text-xs font-bold text-white"
                   >
                     Lengkapi
                   </button>
@@ -271,7 +271,7 @@ export function OwnerToday({
                   <button
                     type="button"
                     onClick={() => setSelectedDateKey(todayKey)}
-                    className="mt-0.5 text-[11px] font-bold text-[var(--brand-green)] hover:underline"
+                    className="press-feedback inline-flex min-h-11 items-center justify-center rounded-lg px-3 text-xs font-bold text-[var(--brand-green)] hover:bg-[var(--brand-green-soft)]"
                   >
                     Kembali ke Hari Ini
                   </button>
@@ -303,7 +303,7 @@ export function OwnerToday({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('staff')}
-                  className="text-xs font-bold text-[var(--brand-green)] hover:underline"
+                  className="press-feedback inline-flex min-h-11 items-center rounded-lg px-2.5 text-xs font-bold text-[var(--brand-green)] hover:bg-[var(--brand-green-soft)]"
                 >
                   Kelola Tim
                 </button>
@@ -491,7 +491,7 @@ export function OwnerToday({
                                 rec: rec || null,
                               })
                             }
-                            className="press-feedback min-h-10 inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3 py-1.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                            className="press-feedback min-h-11 inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3.5 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
                           >
                             <IconEdit className="w-3.5 h-3.5" />
                             {rec ? 'Koreksi Jam' : 'Catat Manual'}
@@ -616,7 +616,7 @@ export function OwnerToday({
                 <button
                   type="button"
                   onClick={() => onNavigateTab('payroll')}
-                  className="press-feedback min-h-10 inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand-green-soft)] px-3 py-1.5 text-xs font-bold text-[var(--brand-green)]"
+                  className="press-feedback min-h-11 shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand-green-soft)] px-3.5 py-2 text-xs font-bold text-[var(--brand-green)]"
                 >
                   <IconWallet className="w-3.5 h-3.5" />
                   Slip Gaji
@@ -624,23 +624,23 @@ export function OwnerToday({
               </div>
 
               <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-cream)] p-3 text-[11px] tabular-nums">
-                <div>
-                  <p className="text-[var(--ink-secondary)]">Gaji Pokok</p>
-                  <p className="font-bold text-[var(--ink-primary)] mt-0.5">
+                <div className="min-w-0">
+                  <p className="text-[var(--ink-secondary)] truncate">Gaji Pokok</p>
+                  <p className="font-bold text-[var(--ink-primary)] mt-0.5 break-words">
                     {formatRupiah(payrollBurn.totalBase)}
                   </p>
                 </div>
-                <div>
-                  <p className="text-[var(--ink-secondary)]">Transport</p>
-                  <p className="font-bold text-[var(--ink-primary)] mt-0.5">
+                <div className="min-w-0">
+                  <p className="text-[var(--ink-secondary)] truncate">Transport</p>
+                  <p className="font-bold text-[var(--ink-primary)] mt-0.5 break-words">
                     {formatRupiah(payrollBurn.totalTransport)}
                   </p>
                 </div>
-                <div>
-                  <p className="text-[var(--ink-secondary)]">
+                <div className="min-w-0">
+                  <p className="text-[var(--ink-secondary)] truncate">
                     Lembur ({payrollBurn.overtimeSharePct}%)
                   </p>
-                  <p className="font-bold text-[var(--accent-coffee)] mt-0.5">
+                  <p className="font-bold text-[var(--accent-coffee)] mt-0.5 break-words">
                     {formatRupiah(payrollBurn.totalOvertime)}
                   </p>
                 </div>
@@ -728,7 +728,7 @@ export function OwnerToday({
                       setSelectedDateKey(activeChartDay.dateKey);
                       setViewMode('daily');
                     }}
-                    className="press-feedback shrink-0 min-h-9 rounded-lg bg-[var(--bg-cream)] border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--brand-green)]"
+                    className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--bg-cream)] border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-bold text-[var(--brand-green)]"
                   >
                     Detail
                   </button>
@@ -919,8 +919,11 @@ export function OwnerToday({
 export function OwnerSettings({
   shopConfig,
   onSaveShopConfig,
+  onCleanupOldPhotos,
   onResetAllData,
 }) {
+  const [cleaningPhotos, setCleaningPhotos] = useState(false);
+  const [cleanupStatus, setCleanupStatus] = useState('');
   const [latInput, setLatInput] = useState(
     shopConfig.lat !== null && shopConfig.lat !== undefined ? String(shopConfig.lat) : ''
   );
@@ -1265,7 +1268,7 @@ export function OwnerSettings({
             type="button"
             onClick={handleToggleBrowserNotif}
             aria-pressed={enableBrowserNotif}
-            className={`press-feedback min-h-10 shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold ${
+            className={`press-feedback min-h-11 shrink-0 rounded-xl px-4 py-2 text-xs font-bold ${
               enableBrowserNotif
                 ? 'bg-[var(--brand-green)] text-white'
                 : 'border border-[var(--border-control)] bg-[var(--surface-white)] text-[var(--ink-primary)]'
@@ -1344,6 +1347,53 @@ export function OwnerSettings({
           </button>
         </div>
       </form>
+
+      {/* Retensi Foto Selfie (Hemat Kuota Storage 1 GB) */}
+      {onCleanupOldPhotos && (
+        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[var(--ink-primary)]">
+                Hemat Storage Foto Selfie
+              </p>
+              <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                Hapus file foto absen lebih dari 90 hari. Jam masuk, pulang, dan slip gaji tetap tersimpan permanen.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={cleaningPhotos}
+              onClick={async () => {
+                setCleaningPhotos(true);
+                setCleanupStatus('');
+                try {
+                  const res = await onCleanupOldPhotos(90);
+                  setCleanupStatus(
+                    res.recordsCleaned > 0
+                      ? `${res.recordsCleaned} catatan dibersihkan (${res.filesDeleted || 0} file foto dihapus).`
+                      : 'Tidak ada foto yang lebih tua dari 90 hari.'
+                  );
+                } catch (err) {
+                  setCleanupStatus(err?.message || 'Gagal membersihkan foto lama.');
+                } finally {
+                  setCleaningPhotos(false);
+                }
+              }}
+              className="press-feedback min-h-11 shrink-0 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3.5 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)] disabled:opacity-50"
+            >
+              {cleaningPhotos ? 'Menghapus...' : 'Bersihkan >90 Hr'}
+            </button>
+          </div>
+          {cleanupStatus && (
+            <p
+              role="status"
+              className="rounded-xl bg-[var(--brand-green-soft)] px-3 py-2 text-xs font-semibold text-[var(--brand-green)]"
+            >
+              {cleanupStatus}
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Reset Data Lokal */}
       <section className="rounded-2xl border border-[var(--danger)]/30 bg-[var(--surface-white)] p-4 flex items-center justify-between gap-3">

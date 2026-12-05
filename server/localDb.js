@@ -1,0 +1,869 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const LOCAL_DB_DIR = path.resolve(process.cwd(), 'local-db');
+const UPLOADS_DIR = path.join(LOCAL_DB_DIR, 'uploads');
+const DB_PATH = path.join(LOCAL_DB_DIR, 'naracoffe.db');
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 hari
+
+let dbInstance = null;
+
+function ensureDirectories() {
+  fs.mkdirSync(LOCAL_DB_DIR, { recursive: true });
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+
+function hashPassword(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(plain), salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(plain, storedHash) {
+  if (!storedHash || !String(storedHash).startsWith('scrypt$')) return false;
+  const [, salt, hex] = String(storedHash).split('$');
+  if (!salt || !hex) return false;
+  const expected = Buffer.from(hex, 'hex');
+  const actual = crypto.scryptSync(String(plain), salt, 64);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function sanitizeEmployee(row) {
+  if (!row) return null;
+  const { password_hash, password, ...safe } = row;
+  return safe;
+}
+
+function createAuthError(message, statusCode = 401) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function initSchema(db) {
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    PRAGMA journal_mode = WAL;
+
+    CREATE TABLE IF NOT EXISTS shop_config (
+      id INTEGER PRIMARY KEY DEFAULT 1,
+      shop_name TEXT NOT NULL DEFAULT 'Nara Coffe',
+      lat REAL,
+      lng REAL,
+      radius_meters INTEGER NOT NULL DEFAULT 50,
+      late_tolerance_minutes INTEGER NOT NULL DEFAULT 10,
+      default_base_salary INTEGER NOT NULL DEFAULT 2000000,
+      default_transport_per_day INTEGER NOT NULL DEFAULT 10000,
+      default_overtime_per_hour INTEGER NOT NULL DEFAULT 8000,
+      enable_browser_notif INTEGER NOT NULL DEFAULT 0,
+      telegram_bot_token TEXT DEFAULT '',
+      telegram_chat_id TEXT DEFAULT '',
+      notify_webhook_url TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS employees (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      position TEXT NOT NULL DEFAULT 'Barista',
+      role TEXT NOT NULL CHECK (role IN ('employee', 'owner')) DEFAULT 'employee',
+      username TEXT UNIQUE,
+      password_hash TEXT,
+      shift_start TEXT NOT NULL DEFAULT '08:00',
+      shift_end TEXT NOT NULL DEFAULT '16:00',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      base_salary INTEGER NOT NULL DEFAULT 2000000,
+      transport_per_day INTEGER NOT NULL DEFAULT 10000,
+      overtime_per_hour INTEGER NOT NULL DEFAULT 8000,
+      photo_url TEXT DEFAULT '',
+      birth_place TEXT DEFAULT '',
+      birth_date TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      join_date TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_auth_sessions_user
+      ON auth_sessions(user_id);
+
+    CREATE TABLE IF NOT EXISTS attendance_records (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      date_key TEXT NOT NULL,
+      clock_in_at TEXT NOT NULL,
+      clock_in_photo TEXT,
+      clock_in_distance INTEGER,
+      clock_out_at TEXT,
+      clock_out_photo TEXT,
+      clock_out_distance INTEGER,
+      gps_accuracy INTEGER,
+      gps_flag TEXT DEFAULT '',
+      late_minutes INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_attendance_user_date
+      ON attendance_records(user_id, date_key DESC);
+
+    CREATE TABLE IF NOT EXISTS leave_requests (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      date_key TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Menunggu',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS kasbon_requests (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      month_key TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Menunggu',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS payroll_adjustments (
+      adj_key TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      month_key TEXT NOT NULL,
+      bonus INTEGER NOT NULL DEFAULT 0,
+      bonus_note TEXT DEFAULT '',
+      deduction INTEGER NOT NULL DEFAULT 0,
+      deduction_note TEXT DEFAULT '',
+      extra_overtime_hours INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS payslips (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      employee_name TEXT NOT NULL,
+      employee_position TEXT DEFAULT 'Barista',
+      month_key TEXT NOT NULL,
+      present_days INTEGER NOT NULL DEFAULT 0,
+      overtime_hours INTEGER NOT NULL DEFAULT 0,
+      base_salary INTEGER NOT NULL DEFAULT 0,
+      transport_per_day INTEGER NOT NULL DEFAULT 0,
+      transport_total INTEGER NOT NULL DEFAULT 0,
+      overtime_per_hour INTEGER NOT NULL DEFAULT 0,
+      overtime_total INTEGER NOT NULL DEFAULT 0,
+      bonus INTEGER NOT NULL DEFAULT 0,
+      bonus_note TEXT DEFAULT '',
+      kasbon_total INTEGER NOT NULL DEFAULT 0,
+      deduction INTEGER NOT NULL DEFAULT 0,
+      deduction_note TEXT DEFAULT '',
+      net_salary INTEGER NOT NULL DEFAULT 0,
+      published_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // Migrasi otomatis bila tabel employees lama masih memakai kolom `password`
+  const cols = db.prepare('PRAGMA table_info(employees)').all().map((c) => c.name);
+  if (!cols.includes('password_hash')) {
+    db.exec('ALTER TABLE employees ADD COLUMN password_hash TEXT');
+  }
+  if (cols.includes('password')) {
+    const legacyRows = db
+      .prepare('SELECT id, password FROM employees WHERE password_hash IS NULL')
+      .all();
+    const upd = db.prepare('UPDATE employees SET password_hash = ? WHERE id = ?');
+    for (const r of legacyRows) {
+      upd.run(hashPassword(r.password || '123456'), r.id);
+    }
+  }
+
+  seedInitialData(db);
+}
+
+function seedInitialData(db) {
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO shop_config (id, shop_name, updated_at) VALUES (1, 'Nara Coffe', ?)`
+  ).run(nowIso);
+
+  const insertEmp = db.prepare(`
+    INSERT OR IGNORE INTO employees (
+      id, name, position, role, username, password_hash, shift_start, shift_end, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const defaults = [
+    ['owner-1', 'Owner', 'Pemilik Kedai', 'owner', 'owner', 'owner123', '08:00', '22:00'],
+    ['emp-1', 'Karyawan 1', 'Barista', 'employee', 'karyawan1', '123456', '08:00', '16:00'],
+    ['emp-2', 'Karyawan 2', 'Barista', 'employee', 'karyawan2', '123456', '10:00', '18:00'],
+    ['emp-3', 'Karyawan 3', 'Kasir / Barista', 'employee', 'karyawan3', '123456', '14:00', '22:00'],
+  ];
+
+  for (const [id, name, position, role, username, rawPw, shiftStart, shiftEnd] of defaults) {
+    insertEmp.run(
+      id,
+      name,
+      position,
+      role,
+      username,
+      hashPassword(rawPw),
+      shiftStart,
+      shiftEnd,
+      nowIso
+    );
+  }
+}
+
+export function getLocalDb() {
+  if (!dbInstance) {
+    ensureDirectories();
+    dbInstance = new DatabaseSync(DB_PATH);
+    initSchema(dbInstance);
+  }
+  return dbInstance;
+}
+
+export function resetLocalDb() {
+  if (dbInstance) {
+    dbInstance.close();
+    dbInstance = null;
+  }
+  if (fs.existsSync(LOCAL_DB_DIR)) {
+    fs.rmSync(LOCAL_DB_DIR, { recursive: true, force: true });
+  }
+  return getLocalDb();
+}
+
+export function getLocalDbPaths() {
+  return { LOCAL_DB_DIR, UPLOADS_DIR, DB_PATH };
+}
+
+export function requireSessionLocal(token) {
+  const clean = String(token || '').trim();
+  if (!clean) {
+    throw createAuthError('Sesi tidak ditemukan. Silakan masuk kembali.', 401);
+  }
+  const db = getLocalDb();
+  const row = db
+    .prepare(
+      `SELECT e.*
+       FROM auth_sessions s
+       JOIN employees e ON e.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > ?`
+    )
+    .get(hashToken(clean), new Date().toISOString());
+
+  if (!row) {
+    throw createAuthError('Sesi berakhir atau tidak valid. Silakan masuk kembali.', 401);
+  }
+  return row;
+}
+
+function requireOwnerLocal(token) {
+  const me = requireSessionLocal(token);
+  if (me.role !== 'owner') {
+    throw createAuthError('Akses ditolak. Fitur ini khusus untuk Owner.', 403);
+  }
+  return me;
+}
+
+export function loginLocal(username, password) {
+  const cleanUser = String(username || '').trim().toLowerCase();
+  const rawPw = String(password || '');
+  if (!cleanUser || !rawPw) {
+    throw createAuthError('Masukkan username dan password Anda.', 400);
+  }
+
+  const db = getLocalDb();
+  const emp = db
+    .prepare('SELECT * FROM employees WHERE lower(username) = ?')
+    .get(cleanUser);
+
+  if (!emp || !verifyPassword(rawPw, emp.password_hash)) {
+    throw createAuthError(
+      'Username atau password salah. Periksa kembali data login Anda.',
+      401
+    );
+  }
+
+  if (emp.is_active === 0 && emp.role !== 'owner') {
+    throw createAuthError(
+      'Akun Anda sedang nonaktif. Hubungi Owner untuk mengaktifkan kembali.',
+      403
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(nowIso);
+
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+  db.prepare(
+    'INSERT INTO auth_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+  ).run(hashToken(token), emp.id, expiresAt, nowIso);
+
+  return { token, user: sanitizeEmployee(emp) };
+}
+
+export function logoutLocal(token) {
+  const clean = String(token || '').trim();
+  if (!clean) return;
+  const db = getLocalDb();
+  db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(hashToken(clean));
+}
+
+function getWibParts(date = new Date()) {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const parts = Object.fromEntries(
+    formatter.formatToParts(date).map((p) => [p.type, p.value])
+  );
+  return {
+    dateKey: `${parts.year}-${parts.month}-${parts.day}`,
+    hour: Number(parts.hour === '24' ? 0 : parts.hour),
+    minute: Number(parts.minute),
+  };
+}
+
+export function fetchAllLocalData(token, monthsBack = 3) {
+  const me = requireSessionLocal(token);
+  const db = getLocalDb();
+  const shop = db.prepare('SELECT * FROM shop_config WHERE id = 1').get() || null;
+
+  let cutoffDate = null;
+  let cutoffMonth = null;
+  const mb = Number(monthsBack ?? 3);
+  if (mb > 0) {
+    const d = new Date();
+    d.setMonth(d.getMonth() - mb);
+    const wib = getWibParts(d);
+    cutoffDate = wib.dateKey;
+    cutoffMonth = cutoffDate.slice(0, 7);
+  }
+
+  if (me.role === 'owner') {
+    return {
+      currentUserId: me.id,
+      shopConfig: shop,
+      employees: db
+        .prepare('SELECT * FROM employees ORDER BY created_at ASC, id ASC')
+        .all()
+        .map(sanitizeEmployee),
+      attendanceRecords: cutoffDate
+        ? db
+            .prepare('SELECT * FROM attendance_records WHERE date_key >= ? ORDER BY clock_in_at DESC')
+            .all(cutoffDate)
+        : db.prepare('SELECT * FROM attendance_records ORDER BY clock_in_at DESC').all(),
+      leaveRequests: cutoffDate
+        ? db
+            .prepare("SELECT * FROM leave_requests WHERE date_key >= ? OR status = 'Menunggu' ORDER BY created_at DESC")
+            .all(cutoffDate)
+        : db.prepare('SELECT * FROM leave_requests ORDER BY created_at DESC').all(),
+      kasbonRequests: cutoffMonth
+        ? db
+            .prepare("SELECT * FROM kasbon_requests WHERE month_key >= ? OR status = 'Menunggu' ORDER BY created_at DESC")
+            .all(cutoffMonth)
+        : db.prepare('SELECT * FROM kasbon_requests ORDER BY created_at DESC').all(),
+      payrollAdjustments: cutoffMonth
+        ? db.prepare('SELECT * FROM payroll_adjustments WHERE month_key >= ?').all(cutoffMonth)
+        : db.prepare('SELECT * FROM payroll_adjustments').all(),
+      payslips: cutoffMonth
+        ? db
+            .prepare('SELECT * FROM payslips WHERE month_key >= ? ORDER BY published_at DESC')
+            .all(cutoffMonth)
+        : db.prepare('SELECT * FROM payslips ORDER BY published_at DESC').all(),
+    };
+  }
+
+  const safeShop = shop
+    ? {
+        ...shop,
+        enable_browser_notif: 0,
+        telegram_bot_token: '',
+        telegram_chat_id: '',
+        notify_webhook_url: '',
+      }
+    : null;
+
+  return {
+    currentUserId: me.id,
+    shopConfig: safeShop,
+    employees: [sanitizeEmployee(me)],
+    attendanceRecords: cutoffDate
+      ? db
+          .prepare('SELECT * FROM attendance_records WHERE user_id = ? AND date_key >= ? ORDER BY clock_in_at DESC')
+          .all(me.id, cutoffDate)
+      : db
+          .prepare('SELECT * FROM attendance_records WHERE user_id = ? ORDER BY clock_in_at DESC')
+          .all(me.id),
+    leaveRequests: cutoffDate
+      ? db
+          .prepare("SELECT * FROM leave_requests WHERE user_id = ? AND (date_key >= ? OR status = 'Menunggu') ORDER BY created_at DESC")
+          .all(me.id, cutoffDate)
+      : db
+          .prepare('SELECT * FROM leave_requests WHERE user_id = ? ORDER BY created_at DESC')
+          .all(me.id),
+    kasbonRequests: cutoffMonth
+      ? db
+          .prepare("SELECT * FROM kasbon_requests WHERE user_id = ? AND (month_key >= ? OR status = 'Menunggu') ORDER BY created_at DESC")
+          .all(me.id, cutoffMonth)
+      : db
+          .prepare('SELECT * FROM kasbon_requests WHERE user_id = ? ORDER BY created_at DESC')
+          .all(me.id),
+    payrollAdjustments: [],
+    payslips: cutoffMonth
+      ? db
+          .prepare('SELECT * FROM payslips WHERE user_id = ? AND month_key >= ? ORDER BY published_at DESC')
+          .all(me.id, cutoffMonth)
+      : db
+          .prepare('SELECT * FROM payslips WHERE user_id = ? ORDER BY published_at DESC')
+          .all(me.id),
+  };
+}
+
+export function saveShopConfigLocal(token, cfg) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  db.prepare(`
+    INSERT INTO shop_config (
+      id, shop_name, lat, lng, radius_meters, late_tolerance_minutes,
+      default_base_salary, default_transport_per_day, default_overtime_per_hour,
+      enable_browser_notif, telegram_bot_token, telegram_chat_id, notify_webhook_url, updated_at
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      shop_name = excluded.shop_name,
+      lat = excluded.lat,
+      lng = excluded.lng,
+      radius_meters = excluded.radius_meters,
+      late_tolerance_minutes = excluded.late_tolerance_minutes,
+      default_base_salary = excluded.default_base_salary,
+      default_transport_per_day = excluded.default_transport_per_day,
+      default_overtime_per_hour = excluded.default_overtime_per_hour,
+      enable_browser_notif = excluded.enable_browser_notif,
+      telegram_bot_token = excluded.telegram_bot_token,
+      telegram_chat_id = excluded.telegram_chat_id,
+      notify_webhook_url = excluded.notify_webhook_url,
+      updated_at = excluded.updated_at
+  `).run(
+    cfg.shop_name || 'Nara Coffe',
+    cfg.lat ?? null,
+    cfg.lng ?? null,
+    Number(cfg.radius_meters ?? 50),
+    Number(cfg.late_tolerance_minutes ?? 10),
+    Number(cfg.default_base_salary ?? 2000000),
+    Number(cfg.default_transport_per_day ?? 10000),
+    Number(cfg.default_overtime_per_hour ?? 8000),
+    cfg.enable_browser_notif ? 1 : 0,
+    cfg.telegram_bot_token || '',
+    cfg.telegram_chat_id || '',
+    cfg.notify_webhook_url || '',
+    cfg.updated_at || new Date().toISOString()
+  );
+}
+
+export function upsertEmployeeLocal(token, emp) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  const existing = db.prepare('SELECT password_hash FROM employees WHERE id = ?').get(emp.id);
+  const rawPw = String(emp.password || '').trim();
+  const nextHash = rawPw
+    ? hashPassword(rawPw)
+    : existing?.password_hash || hashPassword('123456');
+
+  db.prepare(`
+    INSERT INTO employees (
+      id, name, position, role, username, password_hash, shift_start, shift_end,
+      is_active, base_salary, transport_per_day, overtime_per_hour,
+      photo_url, birth_place, birth_date, address, phone, join_date, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      position = excluded.position,
+      role = excluded.role,
+      username = excluded.username,
+      password_hash = excluded.password_hash,
+      shift_start = excluded.shift_start,
+      shift_end = excluded.shift_end,
+      is_active = excluded.is_active,
+      base_salary = excluded.base_salary,
+      transport_per_day = excluded.transport_per_day,
+      overtime_per_hour = excluded.overtime_per_hour,
+      photo_url = excluded.photo_url,
+      birth_place = excluded.birth_place,
+      birth_date = excluded.birth_date,
+      address = excluded.address,
+      phone = excluded.phone,
+      join_date = excluded.join_date
+  `).run(
+    emp.id,
+    emp.name,
+    emp.position || 'Barista',
+    emp.role || 'employee',
+    String(emp.username || '').trim().toLowerCase(),
+    nextHash,
+    emp.shift_start || '08:00',
+    emp.shift_end || '16:00',
+    emp.is_active === false ? 0 : 1,
+    Number(emp.base_salary ?? 2000000),
+    Number(emp.transport_per_day ?? 10000),
+    Number(emp.overtime_per_hour ?? 8000),
+    emp.photo_url || '',
+    emp.birth_place || '',
+    emp.birth_date || '',
+    emp.address || '',
+    emp.phone || '',
+    emp.join_date || '',
+    emp.created_at || new Date().toISOString()
+  );
+
+  if (emp.is_active === false) {
+    db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(emp.id);
+  }
+}
+
+export function deleteEmployeeLocal(token, id) {
+  const me = requireOwnerLocal(token);
+  if (id === me.id) {
+    throw createAuthError('Akun Owner aktif tidak dapat dihapus.', 400);
+  }
+  const db = getLocalDb();
+  db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+}
+
+export function upsertAttendanceLocal(token, rec) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  db.prepare(`
+    INSERT INTO attendance_records (
+      id, user_id, date_key, clock_in_at, clock_in_photo, clock_in_distance,
+      clock_out_at, clock_out_photo, clock_out_distance, gps_accuracy, gps_flag, late_minutes, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      user_id = excluded.user_id,
+      date_key = excluded.date_key,
+      clock_in_at = excluded.clock_in_at,
+      clock_in_photo = excluded.clock_in_photo,
+      clock_in_distance = excluded.clock_in_distance,
+      clock_out_at = excluded.clock_out_at,
+      clock_out_photo = excluded.clock_out_photo,
+      clock_out_distance = excluded.clock_out_distance,
+      gps_accuracy = excluded.gps_accuracy,
+      gps_flag = excluded.gps_flag,
+      late_minutes = excluded.late_minutes
+  `).run(
+    rec.id,
+    rec.user_id,
+    rec.date_key,
+    rec.clock_in_at,
+    rec.clock_in_photo ?? null,
+    rec.clock_in_distance ?? null,
+    rec.clock_out_at ?? null,
+    rec.clock_out_photo ?? null,
+    rec.clock_out_distance ?? null,
+    rec.gps_accuracy ?? null,
+    rec.gps_flag || '',
+    Number(rec.late_minutes ?? 0),
+    new Date().toISOString()
+  );
+  return db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(rec.id);
+}
+
+export function recordAttendanceServerLocal(
+  token,
+  { mode, photoUrl, distanceMeters, gpsAccuracy, gpsFlag }
+) {
+  const me = requireSessionLocal(token);
+  if (me.is_active === 0) {
+    throw createAuthError('Akun nonaktif tidak dapat melakukan absensi.', 403);
+  }
+
+  const db = getLocalDb();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const wib = getWibParts(now);
+  const recordId = `${me.id}-${wib.dateKey}`;
+
+  const shop = db.prepare('SELECT late_tolerance_minutes FROM shop_config WHERE id = 1').get();
+  const tolerance = shop?.late_tolerance_minutes ?? 10;
+
+  if (mode === 'in') {
+    let lateMinutes = 0;
+    if (me.shift_start) {
+      const [sh, sm] = me.shift_start.split(':').map(Number);
+      const nowTotalMin = wib.hour * 60 + wib.minute;
+      const shiftTotalMin = sh * 60 + sm;
+      const diffMin = nowTotalMin - shiftTotalMin;
+      if (diffMin > tolerance) {
+        lateMinutes = diffMin;
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO attendance_records (
+        id, user_id, date_key, clock_in_at, clock_in_photo, clock_in_distance,
+        gps_accuracy, gps_flag, late_minutes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        clock_in_photo = COALESCE(excluded.clock_in_photo, attendance_records.clock_in_photo),
+        clock_in_distance = COALESCE(excluded.clock_in_distance, attendance_records.clock_in_distance),
+        gps_accuracy = COALESCE(excluded.gps_accuracy, attendance_records.gps_accuracy),
+        gps_flag = CASE
+          WHEN excluded.gps_flag IS NOT NULL AND excluded.gps_flag <> '' THEN excluded.gps_flag
+          ELSE attendance_records.gps_flag
+        END
+    `).run(
+      recordId,
+      me.id,
+      wib.dateKey,
+      nowIso,
+      photoUrl ?? null,
+      distanceMeters ?? null,
+      gpsAccuracy ?? null,
+      gpsFlag || '',
+      lateMinutes,
+      nowIso
+    );
+  } else {
+    db.prepare(`
+      UPDATE attendance_records
+      SET
+        clock_out_at = ?,
+        clock_out_photo = ?,
+        clock_out_distance = ?,
+        gps_accuracy = COALESCE(?, gps_accuracy),
+        gps_flag = CASE
+          WHEN ? IS NOT NULL AND ? <> '' THEN ?
+          ELSE gps_flag
+        END
+      WHERE id = ?
+    `).run(
+      nowIso,
+      photoUrl ?? null,
+      distanceMeters ?? null,
+      gpsAccuracy ?? null,
+      gpsFlag || '',
+      gpsFlag || '',
+      gpsFlag || '',
+      recordId
+    );
+  }
+
+  return db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(recordId) || null;
+}
+
+export function deleteAttendanceLocal(token, id) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  db.prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
+}
+
+export function insertLeaveLocal(token, req) {
+  const me = requireSessionLocal(token);
+  const db = getLocalDb();
+  db.prepare(`
+    INSERT INTO leave_requests (id, user_id, type, date_key, reason, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    req.id,
+    me.id,
+    req.type,
+    req.date_key,
+    req.reason,
+    'Menunggu',
+    req.created_at || new Date().toISOString()
+  );
+  return db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(req.id);
+}
+
+export function updateLeaveStatusLocal(token, id, status) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  db.prepare('UPDATE leave_requests SET status = ? WHERE id = ?').run(status, id);
+}
+
+export function insertKasbonLocal(token, req) {
+  const me = requireSessionLocal(token);
+  const db = getLocalDb();
+  db.prepare(`
+    INSERT INTO kasbon_requests (id, user_id, month_key, amount, reason, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    req.id,
+    me.id,
+    req.month_key,
+    Math.max(0, Number(req.amount || 0)),
+    req.reason || '',
+    'Menunggu',
+    req.created_at || new Date().toISOString()
+  );
+  return db.prepare('SELECT * FROM kasbon_requests WHERE id = ?').get(req.id);
+}
+
+export function updateKasbonStatusLocal(token, id, status) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  db.prepare('UPDATE kasbon_requests SET status = ? WHERE id = ?').run(status, id);
+}
+
+export function upsertAdjustmentLocal(token, adj) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  db.prepare(`
+    INSERT INTO payroll_adjustments (
+      adj_key, user_id, month_key, bonus, bonus_note, deduction, deduction_note, extra_overtime_hours, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(adj_key) DO UPDATE SET
+      bonus = excluded.bonus,
+      bonus_note = excluded.bonus_note,
+      deduction = excluded.deduction,
+      deduction_note = excluded.deduction_note,
+      extra_overtime_hours = excluded.extra_overtime_hours,
+      updated_at = excluded.updated_at
+  `).run(
+    adj.adj_key,
+    adj.user_id,
+    adj.month_key,
+    Number(adj.bonus || 0),
+    adj.bonus_note || '',
+    Number(adj.deduction || 0),
+    adj.deduction_note || '',
+    Number(adj.extra_overtime_hours || 0),
+    adj.updated_at || new Date().toISOString()
+  );
+}
+
+export function upsertPayslipLocal(token, slip) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  db.prepare(`
+    INSERT INTO payslips (
+      id, user_id, employee_name, employee_position, month_key,
+      present_days, overtime_hours, base_salary, transport_per_day, transport_total,
+      overtime_per_hour, overtime_total, bonus, bonus_note, kasbon_total,
+      deduction, deduction_note, net_salary, published_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      employee_name = excluded.employee_name,
+      employee_position = excluded.employee_position,
+      present_days = excluded.present_days,
+      overtime_hours = excluded.overtime_hours,
+      base_salary = excluded.base_salary,
+      transport_per_day = excluded.transport_per_day,
+      transport_total = excluded.transport_total,
+      overtime_per_hour = excluded.overtime_per_hour,
+      overtime_total = excluded.overtime_total,
+      bonus = excluded.bonus,
+      bonus_note = excluded.bonus_note,
+      kasbon_total = excluded.kasbon_total,
+      deduction = excluded.deduction,
+      deduction_note = excluded.deduction_note,
+      net_salary = excluded.net_salary,
+      published_at = excluded.published_at
+  `).run(
+    slip.id,
+    slip.user_id,
+    slip.employee_name,
+    slip.employee_position || 'Barista',
+    slip.month_key,
+    Number(slip.present_days || 0),
+    Number(slip.overtime_hours || 0),
+    Number(slip.base_salary || 0),
+    Number(slip.transport_per_day || 0),
+    Number(slip.transport_total || 0),
+    Number(slip.overtime_per_hour || 0),
+    Number(slip.overtime_total || 0),
+    Number(slip.bonus || 0),
+    slip.bonus_note || '',
+    Number(slip.kasbon_total || 0),
+    Number(slip.deduction || 0),
+    slip.deduction_note || '',
+    Number(slip.net_salary || 0),
+    slip.published_at || new Date().toISOString()
+  );
+}
+
+export function saveUploadedPhotoLocal(token, dataUrl, relPath) {
+  requireSessionLocal(token);
+  ensureDirectories();
+  const safeRel = String(relPath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\.\.+/g, '');
+  if (!safeRel) return dataUrl;
+
+  const [, base64] = String(dataUrl).split(',');
+  if (!base64) return dataUrl;
+
+  const targetPath = path.resolve(UPLOADS_DIR, safeRel);
+  if (!targetPath.startsWith(UPLOADS_DIR)) {
+    return dataUrl;
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, Buffer.from(base64, 'base64'));
+  return `/api/local-db/uploads/${safeRel}?t=${Date.now()}`;
+}
+
+export function cleanupOldPhotosLocal(token, days = 90) {
+  requireOwnerLocal(token);
+  const db = getLocalDb();
+  const safeDays = Math.max(7, Number(days || 90));
+  const cutoff = new Date(Date.now() - safeDays * 86400000);
+  const cutoffDate = getWibParts(cutoff).dateKey;
+
+  const rows = db
+    .prepare(
+      `SELECT clock_in_photo, clock_out_photo FROM attendance_records
+       WHERE date_key < ? AND (clock_in_photo IS NOT NULL OR clock_out_photo IS NOT NULL)`
+    )
+    .all(cutoffDate);
+
+  let filesDeleted = 0;
+  for (const row of rows) {
+    for (const rawUrl of [row.clock_in_photo, row.clock_out_photo]) {
+      if (!rawUrl || !String(rawUrl).startsWith('/api/local-db/uploads/')) continue;
+      const rel = String(rawUrl)
+        .slice('/api/local-db/uploads/'.length)
+        .split('?')[0];
+      const filePath = path.resolve(UPLOADS_DIR, rel);
+      if (filePath.startsWith(UPLOADS_DIR) && fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+        filesDeleted += 1;
+      }
+    }
+  }
+
+  const info = db
+    .prepare(
+      `UPDATE attendance_records
+       SET clock_in_photo = NULL, clock_out_photo = NULL
+       WHERE date_key < ? AND (clock_in_photo IS NOT NULL OR clock_out_photo IS NOT NULL)`
+    )
+    .run(cutoffDate);
+
+  return {
+    cutoffDate,
+    recordsCleaned: Number(info.changes || 0),
+    filesDeleted,
+  };
+}
