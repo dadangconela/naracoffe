@@ -5,6 +5,7 @@ import {
   formatMonthID,
   formatRupiah,
   getMonthKey,
+  isOperationalStaff,
 } from '../utils/payroll';
 import { IconCheck, IconClose, IconDownload, IconWallet } from './Icons';
 import CurrencyInput from './CurrencyInput';
@@ -17,6 +18,8 @@ export default function OwnerPayrollView({
   shopConfig,
   payrollAdjustments,
   kasbonRequests = [],
+  leaveRequests = [],
+  offDayOverrides = [],
   payslips,
   onSaveAdjustment,
   onPublishPayslip,
@@ -35,12 +38,20 @@ export default function OwnerPayrollView({
   const [deductionNote, setDeductionNote] = useState('');
   const [extraOvertimeHours, setExtraOvertimeHours] = useState('0');
 
-  const employees = users.filter((u) => u.role === 'employee');
+  const employees = users.filter((u) => isOperationalStaff(u));
 
   const payrollList = employees.map((emp) => {
     const adjKey = `${emp.id}-${monthKey}`;
     const adj = payrollAdjustments[adjKey] || {};
-    const calc = computeMonthlyPayroll(emp, records, monthKey, adj, kasbonRequests);
+    const calc = computeMonthlyPayroll(
+      emp,
+      records,
+      monthKey,
+      adj,
+      kasbonRequests,
+      leaveRequests,
+      offDayOverrides
+    );
     const published = payslips.find(
       (p) => p.userId === emp.id && p.monthKey === monthKey
     );
@@ -112,7 +123,7 @@ export default function OwnerPayrollView({
             </h1>
           )}
           <p className="text-xs text-[var(--ink-secondary)]">
-            Lembur dihitung per jam penuh, tanpa potongan keterlambatan.
+            Gaji pokok prorata (Hadir + Sakit SKD Sah / Hari Kerja Wajib). Transport hanya untuk hari hadir.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -198,6 +209,11 @@ export default function OwnerPayrollView({
                     <div>
                       <p className="text-sm font-bold text-[var(--ink-primary)]">
                         {emp.name}
+                        {emp.role === 'manager' && (
+                          <span className="ml-1.5 rounded bg-[var(--accent-coffee-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-coffee)]">
+                            Manager Ops
+                          </span>
+                        )}
                         {emp.isActive === false && (
                           <span className="ml-1.5 rounded bg-[var(--surface-tint)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
                             Nonaktif
@@ -205,7 +221,8 @@ export default function OwnerPayrollView({
                         )}
                       </p>
                       <p className="text-xs text-[var(--ink-secondary)] tabular-nums">
-                        Hadir {calc.presentDays} hari | Lembur {calc.overtimeHours} jam
+                        Hadir {calc.presentDays} hr
+                        {calc.paidSickDays > 0 ? ` + SKD ${calc.paidSickDays} hr` : ''} / {calc.requiredWorkDays} hr wajib | Lembur {calc.overtimeHours} jam
                       </p>
                     </div>
                     {published ? (
@@ -222,15 +239,22 @@ export default function OwnerPayrollView({
 
                   {/* Rincian Angka */}
                   <div className="rounded-xl bg-[var(--bg-cream)] p-3 space-y-1.5 text-xs tabular-nums">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--ink-secondary)]">Gaji Pokok</span>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--ink-secondary)]">
+                        Gaji Pokok Prorata ({calc.paidDays}/{calc.requiredWorkDays} hr)
+                      </span>
                       <span className="font-semibold text-[var(--ink-primary)]">
                         {formatRupiah(calc.baseSalary)}
                       </span>
                     </div>
+                    {calc.paidSickDays > 0 && (
+                      <p className="text-[11px] text-[var(--brand-green)]">
+                        Termasuk {calc.paidSickDays} hari Sakit SKD Sah (dibayar pokok, tanpa transport).
+                      </p>
+                    )}
                     <div className="flex justify-between">
                       <span className="text-[var(--ink-secondary)]">
-                        Transport ({calc.presentDays} hr x {formatRupiah(calc.transportPerDay)})
+                        Transport ({calc.presentDays} hr hadir x {formatRupiah(calc.transportPerDay)})
                       </span>
                       <span className="font-semibold text-[var(--ink-primary)]">
                         {formatRupiah(calc.transportTotal)}

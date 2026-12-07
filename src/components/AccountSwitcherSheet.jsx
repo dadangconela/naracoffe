@@ -93,7 +93,9 @@ export default function AccountSwitcherSheet({
                     </p>
                     <p className="text-xs text-[var(--ink-secondary)]">
                       {u.role === 'owner'
-                        ? 'Owner (Pantau, Karyawan, Gaji, Pengaturan)'
+                        ? 'Owner (Laporan, Kasbon, Gaji, Tim, Pengaturan)'
+                        : u.role === 'manager'
+                        ? 'Manager Operasional (Absen Pribadi, Tim, Jadwal, Izin/SKD, Laporan)'
                         : `${u.position || 'Barista'} | Shift ${u.shiftStart} - ${u.shiftEnd}`}
                     </p>
                   </div>

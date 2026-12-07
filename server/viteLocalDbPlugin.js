@@ -6,6 +6,7 @@ import {
   cleanupOldPhotosLocal,
   deleteAttendanceLocal,
   deleteEmployeeLocal,
+  deleteOffDayOverrideLocal,
   deletePushSubscriptionLocal,
   fetchAllLocalData,
   fetchSuperadminMetaLocal,
@@ -15,6 +16,7 @@ import {
   insertLeaveLocal,
   loginLocal,
   logoutLocal,
+  markManagerReportReadLocal,
   recordAttendanceServerLocal,
   requireSessionLocal,
   resetOperationalDataLocal,
@@ -22,11 +24,15 @@ import {
   savePushSubscriptionLocal,
   saveShopConfigLocal,
   saveUploadedPhotoLocal,
+  submitManagerReportLocal,
+  updateEmployeeScheduleLocal,
   updateKasbonStatusLocal,
   updateLeaveStatusLocal,
+  uploadLeaveSkdLocal,
   upsertAdjustmentLocal,
   upsertAttendanceLocal,
   upsertEmployeeLocal,
+  upsertOffDayOverrideLocal,
   upsertPayslipLocal,
 } from './localDb.js';
 
@@ -198,6 +204,31 @@ export function localDbPlugin() {
           if (req.method === 'POST' && pathname === '/api/local-db/employees') {
             const body = await readJsonBody(req);
             upsertEmployeeLocal(token, body);
+            broadcast('sync', { kind: 'employee' });
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (req.method === 'PATCH' && pathname.startsWith('/api/local-db/employees/') && pathname.endsWith('/schedule')) {
+            const id = decodeURIComponent(
+              pathname.slice('/api/local-db/employees/'.length, -'/schedule'.length)
+            );
+            const body = await readJsonBody(req);
+            updateEmployeeScheduleLocal(token, { ...body, id });
+            broadcast('sync', { kind: 'schedule' });
+            return sendJson(res, 200, { ok: true });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/local-db/off-days') {
+            const body = await readJsonBody(req);
+            const saved = upsertOffDayOverrideLocal(token, body);
+            broadcast('sync', { kind: 'schedule' });
+            return sendJson(res, 200, { ok: true, record: saved });
+          }
+
+          if (req.method === 'DELETE' && pathname.startsWith('/api/local-db/off-days/')) {
+            const id = decodeURIComponent(pathname.slice('/api/local-db/off-days/'.length));
+            deleteOffDayOverrideLocal(token, id);
+            broadcast('sync', { kind: 'schedule' });
             return sendJson(res, 200, { ok: true });
           }
 
@@ -235,12 +266,41 @@ export function localDbPlugin() {
             return sendJson(res, 200, { ok: true, record: saved });
           }
 
+          if (req.method === 'PATCH' && pathname.startsWith('/api/local-db/leaves/') && pathname.endsWith('/skd')) {
+            const id = decodeURIComponent(
+              pathname.slice('/api/local-db/leaves/'.length, -'/skd'.length)
+            );
+            const body = await readJsonBody(req);
+            const saved = uploadLeaveSkdLocal(token, id, body.skdPhotoUrl);
+            broadcast('sync', { kind: 'leave' });
+            return sendJson(res, 200, { ok: true, record: saved });
+          }
+
           if (req.method === 'PATCH' && pathname.startsWith('/api/local-db/leaves/')) {
             const id = decodeURIComponent(pathname.slice('/api/local-db/leaves/'.length));
             const body = await readJsonBody(req);
-            updateLeaveStatusLocal(token, id, body.status);
+            const saved = updateLeaveStatusLocal(token, id, body.status, {
+              skdStatus: body.skdStatus ?? null,
+              isPaidSick: body.isPaidSick ?? null,
+            });
             broadcast('sync', { kind: 'leave' });
-            return sendJson(res, 200, { ok: true });
+            return sendJson(res, 200, { ok: true, record: saved });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/local-db/manager-reports') {
+            const body = await readJsonBody(req);
+            const saved = submitManagerReportLocal(token, body);
+            broadcast('sync', { kind: 'report' });
+            return sendJson(res, 200, { ok: true, record: saved });
+          }
+
+          if (req.method === 'PATCH' && pathname.startsWith('/api/local-db/manager-reports/') && pathname.endsWith('/read')) {
+            const id = decodeURIComponent(
+              pathname.slice('/api/local-db/manager-reports/'.length, -'/read'.length)
+            );
+            const saved = markManagerReportReadLocal(token, id);
+            broadcast('sync', { kind: 'report' });
+            return sendJson(res, 200, { ok: true, record: saved });
           }
 
           if (req.method === 'POST' && pathname === '/api/local-db/kasbon') {

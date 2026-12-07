@@ -20,7 +20,12 @@ import {
   unsubscribeDeviceFromWebPush,
 } from '../utils/webPush';
 import { dbSendWebPush } from '../services/db';
-import { formatMonthID, formatRupiah, getMonthKey } from '../utils/payroll';
+import {
+  formatMonthID,
+  formatRupiah,
+  getMonthKey,
+  isOperationalStaff,
+} from '../utils/payroll';
 import {
   computeDisciplineReport,
   computeLast7DaysTrend,
@@ -45,11 +50,14 @@ export function OwnerToday({
   records,
   leaveRequests,
   kasbonRequests = [],
+  offDayOverrides = [],
+  managerReports = [],
   payrollAdjustments = {},
   shopConfig,
   focusSection = null,
   onUpdateLeaveStatus,
   onUpdateKasbonStatus,
+  onMarkReportRead,
   onManualAttendance,
   onDeleteAttendance,
   onNavigateTab,
@@ -91,7 +99,7 @@ export function OwnerToday({
   }, [photoPreview]);
 
   const activeEmployees = users.filter(
-    (u) => u.role === 'employee' && u.isActive !== false
+    (u) => isOperationalStaff(u) && u.isActive !== false
   );
   const selectedDayRecords = records.filter(
     (r) => r.dateKey === selectedDateKey
@@ -104,10 +112,17 @@ export function OwnerToday({
   ).length;
   const pendingLeaves = leaveRequests.filter((l) => l.status === 'Menunggu');
   const pendingKasbons = kasbonRequests.filter((k) => k.status === 'Menunggu');
-  const totalPendingRequests = pendingLeaves.length + pendingKasbons.length;
+  const unreadReports = managerReports.filter((r) => r.status !== 'Diterima Owner');
+  const totalPendingRequests = pendingKasbons.length + unreadReports.length;
 
   // 1. Peringatan Cepat (nyata)
-  const alerts = computeOwnerAlerts(users, records, shopConfig);
+  const alerts = computeOwnerAlerts(
+    users,
+    records,
+    shopConfig,
+    new Date(),
+    offDayOverrides
+  );
   const totalAlerts =
     alerts.missedClockIn.length + alerts.forgotClockOut.length;
 
@@ -121,7 +136,10 @@ export function OwnerToday({
     users,
     records,
     payrollAdjustments,
-    kasbonRequests
+    kasbonRequests,
+    getMonthKey(),
+    leaveRequests,
+    offDayOverrides
   );
 
   const isViewingToday = selectedDateKey === todayKey;
@@ -183,6 +201,70 @@ export function OwnerToday({
             </p>
           </div>
         </section>
+
+        {/* Laporan Masuk dari Manager Operasional */}
+        {managerReports.length > 0 && (
+          <section
+            id="owner-section-reports"
+            className="rounded-2xl border border-[var(--brand-green)]/30 bg-[var(--surface-white)] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Laporan Manager Operasional
+                </h2>
+                <p className="text-[11px] text-[var(--ink-secondary)]">
+                  Acuan resmi kehadiran & SKD bulanan sebelum menerbitkan slip gaji.
+                </p>
+              </div>
+              {unreadReports.length > 0 && (
+                <span className="rounded-lg bg-[var(--brand-green)] px-2 py-0.5 text-[11px] font-bold text-white shrink-0">
+                  {unreadReports.length} baru
+                </span>
+              )}
+            </div>
+            <ul className="space-y-2.5">
+              {managerReports.slice(0, 3).map((rep) => (
+                <li
+                  key={rep.id}
+                  className="rounded-xl bg-[var(--bg-cream)] p-3 space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-[var(--ink-primary)]">
+                      {formatMonthID(rep.monthKey)} | {rep.submittedByName}
+                    </p>
+                    <span
+                      className={`rounded-lg px-2 py-0.5 text-[11px] font-bold shrink-0 ${
+                        rep.status === 'Diterima Owner'
+                          ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                          : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                      }`}
+                    >
+                      {rep.status}
+                    </span>
+                  </div>
+                  <p className="text-[var(--ink-secondary)] tabular-nums">
+                    Tim: {rep.summary?.employeeCount ?? 0} org | Hadir: {rep.summary?.totalPresent ?? 0} hr | SKD Sah: {rep.summary?.totalPaidSick ?? 0} hr | Lembur: {rep.summary?.totalOvertime ?? 0} jam
+                  </p>
+                  {rep.notes && (
+                    <p className="rounded-lg bg-[var(--surface-white)] px-2.5 py-2 text-[var(--ink-primary)]">
+                      {rep.notes}
+                    </p>
+                  )}
+                  {rep.status !== 'Diterima Owner' && onMarkReportRead && (
+                    <button
+                      type="button"
+                      onClick={() => onMarkReportRead(rep.id)}
+                      className="press-feedback w-full min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                    >
+                      Tandai Laporan Diterima
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {/* 1. Peringatan Cepat (muncul hanya jika ada kondisi nyata yang butuh tindakan) */}
         {totalAlerts > 0 && (
@@ -695,44 +777,107 @@ export function OwnerToday({
               </section>
             )}
 
-            {/* Persetujuan Izin Tertunda */}
+            {/* Persetujuan Izin Tertunda (Utamanya pengajuan pribadi Manager Operasional; izin karyawan diproses Manager) */}
             {pendingLeaves.length > 0 && (
               <section id="owner-section-leave" className="scroll-mt-20 space-y-2.5">
-                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-                  Menunggu Persetujuan ({pendingLeaves.length})
-                </h2>
+                <div>
+                  <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                    Pengajuan Izin & Sakit ({pendingLeaves.length})
+                  </h2>
+                  <p className="text-[11px] text-[var(--ink-secondary)]">
+                    Pengajuan pribadi Manager Operasional diproses Owner; pengajuan karyawan dikelola Manager Operasional.
+                  </p>
+                </div>
                 <ul className="space-y-2.5">
                   {pendingLeaves.map((req) => {
                     const emp = users.find((u) => u.id === req.userId);
+                    const isSick = req.type === 'Sakit';
                     return (
                       <li
                         key={req.id}
                         className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3"
                       >
-                        <div>
-                          <p className="text-sm font-bold text-[var(--ink-primary)]">
-                            {emp?.name || 'Karyawan'} | {req.type}
-                          </p>
-                          <p className="text-xs text-[var(--ink-secondary)]">
-                            {formatDateID(req.dateKey)} | {req.reason}
-                          </p>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-bold text-[var(--ink-primary)]">
+                              {emp?.name || 'Karyawan'} | {req.type}
+                              {emp?.role === 'manager' && (
+                                <span className="ml-1.5 rounded bg-[var(--accent-coffee-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-coffee)]">
+                                  Manager Ops
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-xs text-[var(--ink-secondary)]">
+                              {formatDateID(req.dateKey)} | {req.reason}
+                            </p>
+                            {isSick && req.skdLate && (
+                              <p className="text-[11px] font-bold text-[var(--danger)] mt-1">
+                                SKD Terlambat (&gt; 2 hari)
+                              </p>
+                            )}
+                          </div>
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onUpdateLeaveStatus(req.id, 'Ditolak')}
-                            className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
-                          >
-                            Tolak
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateLeaveStatus(req.id, 'Disetujui')}
-                            className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
-                          >
-                            Setujui
-                          </button>
-                        </div>
+                        {isSick ? (
+                          <div className="space-y-2">
+                            {req.skdPhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateLeaveStatus(req.id, 'Disetujui', {
+                                    skdStatus: 'verified',
+                                    isPaidSick: true,
+                                  })
+                                }
+                                className="press-feedback w-full min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                              >
+                                Setujui SKD Sah (Dibayar, Tanpa Transport)
+                              </button>
+                            )}
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateLeaveStatus(req.id, 'Ditolak', {
+                                    skdStatus: req.skdPhotoUrl ? 'rejected' : 'none',
+                                    isPaidSick: false,
+                                  })
+                                }
+                                className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
+                              >
+                                Tolak
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateLeaveStatus(req.id, 'Disetujui', {
+                                    skdStatus: req.skdPhotoUrl ? 'rejected' : 'none',
+                                    isPaidSick: false,
+                                  })
+                                }
+                                className="press-feedback min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)]"
+                              >
+                                Setujui Tanpa SKD
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateLeaveStatus(req.id, 'Ditolak')}
+                              className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
+                            >
+                              Tolak
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateLeaveStatus(req.id, 'Disetujui')}
+                              className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                            >
+                              Setujui
+                            </button>
+                          </div>
+                        )}
                       </li>
                     );
                   })}

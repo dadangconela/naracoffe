@@ -25,18 +25,24 @@ import {
   dbCleanupOldPhotos,
   dbDeleteAttendance,
   dbDeleteEmployee,
+  dbDeleteOffDayOverride,
   dbInsertKasbon,
   dbInsertLeave,
   dbLogin,
   dbLogout,
+  dbMarkManagerReportRead,
   dbRecordAttendanceServer,
   dbSaveShopConfig,
   dbSendWebPush,
+  dbSubmitManagerReport,
+  dbUpdateEmployeeSchedule,
   dbUpdateKasbonStatus,
   dbUpdateLeaveStatus,
+  dbUploadLeaveSkd,
   dbUpsertAdjustment,
   dbUpsertAttendance,
   dbUpsertEmployee,
+  dbUpsertOffDayOverride,
   dbUpsertPayslip,
   fetchAllFromSupabase,
   getSessionToken,
@@ -47,6 +53,7 @@ import {
   IconClock,
   IconHistory,
   IconLeave,
+  IconRecap,
   IconSettings,
   IconSwitch,
   IconTeam,
@@ -61,6 +68,13 @@ import {
   EmployeeLeave,
   EmployeePayslips,
 } from './components/EmployeeViews';
+import {
+  ManagerLeavesTab,
+  ManagerPersonalTab,
+  ManagerReportTab,
+  ManagerScheduleTab,
+  ManagerTeamTab,
+} from './components/ManagerViews';
 import { OwnerSettings, OwnerToday } from './components/OwnerViews';
 import OwnerStaffView from './components/OwnerStaffView';
 import OwnerPayrollView from './components/OwnerPayrollView';
@@ -75,6 +89,8 @@ const EMPTY_CONNECTED_STATE = {
   records: [],
   leaveRequests: [],
   kasbonRequests: [],
+  offDayOverrides: [],
+  managerReports: [],
   payrollAdjustments: {},
   payslips: [],
   activeUserId: null,
@@ -450,6 +466,7 @@ export default function App() {
   const activeUser =
     state.users.find((u) => u.id === effectiveUserId) || state.users[0];
   const isOwner = activeUser.role === 'owner';
+  const isManager = activeUser.role === 'manager';
   const isSuperadmin = activeUser.role === 'superadmin';
 
   const todayKey = getTodayKey();
@@ -594,22 +611,60 @@ export default function App() {
     }
   };
 
-  const handleSubmitLeave = async ({ userId, type, dateKey, reason }) => {
+  const handleSubmitLeave = async ({
+    userId,
+    type,
+    dateKey,
+    reason,
+    skdPhotoDataUrl = '',
+  }) => {
+    const leaveId = `leave-${Date.now()}`;
+    const createdAt = new Date().toISOString();
+    let skdPhotoUrl = '';
+    if (type === 'Sakit' && skdPhotoDataUrl) {
+      try {
+        skdPhotoUrl = await uploadCompressedPhoto(
+          skdPhotoDataUrl,
+          `skd/${userId}/${leaveId}.jpg`
+        );
+      } catch (err) {
+        showToast(err?.message || 'Gagal mengunggah foto SKD.');
+        return;
+      }
+    }
+    const skdDeadlineAt =
+      type === 'Sakit'
+        ? new Date(new Date(createdAt).getTime() + 2 * 24 * 60 * 60 * 1000).toISOString()
+        : '';
+
     const newReq = {
-      id: `leave-${Date.now()}`,
+      id: leaveId,
       userId,
       type,
       dateKey,
       reason,
       status: 'Menunggu',
-      createdAt: new Date().toISOString(),
+      skdPhotoUrl,
+      skdUploadedAt: skdPhotoUrl ? createdAt : '',
+      skdDeadlineAt,
+      skdLate: false,
+      skdStatus: type === 'Sakit' ? (skdPhotoUrl ? 'pending' : 'none') : 'none',
+      isPaidSick: false,
+      reviewedByName: '',
+      createdAt,
     };
     setState((prev) => ({
       ...prev,
       leaveRequests: [newReq, ...prev.leaveRequests],
     }));
     try {
-      await dbInsertLeave(newReq);
+      const saved = await dbInsertLeave(newReq);
+      if (saved) {
+        setState((prev) => ({
+          ...prev,
+          leaveRequests: prev.leaveRequests.map((l) => (l.id === leaveId ? saved : l)),
+        }));
+      }
       const leaveTitle = `${state.shopConfig.shopName} | Pengajuan ${type}`;
       const leaveBody = `${activeUser.name} mengajukan ${type} untuk ${dateKey}: ${reason}`;
       dispatchOwnerNotification(state.shopConfig, {
@@ -628,16 +683,99 @@ export default function App() {
     }
   };
 
-  const handleUpdateLeaveStatus = async (id, status) => {
+  const handleUploadLeaveSkd = async (leaveId, photoDataUrl) => {
+    const target = state.leaveRequests.find((l) => l.id === leaveId);
+    if (!target) return;
+    let storedUrl = '';
+    try {
+      storedUrl = await uploadCompressedPhoto(
+        photoDataUrl,
+        `skd/${target.userId}/${leaveId}-${Date.now()}.jpg`
+      );
+    } catch (err) {
+      showToast(err?.message || 'Gagal mengunggah foto SKD.');
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const deadlineIso =
+      target.skdDeadlineAt ||
+      new Date(new Date(target.createdAt || nowIso).getTime() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    const isLate = new Date(nowIso).getTime() > new Date(deadlineIso).getTime();
+
     setState((prev) => ({
       ...prev,
       leaveRequests: prev.leaveRequests.map((l) =>
-        l.id === id ? { ...l, status } : l
+        l.id === leaveId
+          ? {
+              ...l,
+              skdPhotoUrl: storedUrl,
+              skdUploadedAt: nowIso,
+              skdDeadlineAt: deadlineIso,
+              skdLate: isLate,
+              skdStatus: 'pending',
+            }
+          : l
       ),
     }));
-    const targetLeave = state.leaveRequests.find((l) => l.id === id);
+
     try {
-      await dbUpdateLeaveStatus(id, status);
+      const saved = await dbUploadLeaveSkd(leaveId, storedUrl);
+      if (saved) {
+        setState((prev) => ({
+          ...prev,
+          leaveRequests: prev.leaveRequests.map((l) => (l.id === leaveId ? saved : l)),
+        }));
+      }
+      showToast(
+        isLate
+          ? 'Foto SKD diunggah dengan status Terlambat (> 2 hari). Menunggu verifikasi.'
+          : 'Foto SKD berhasil diunggah. Menunggu verifikasi Manager Operasional.'
+      );
+    } catch (err) {
+      showToast(`Gagal menyimpan SKD ke server: ${err.message}`);
+    }
+  };
+
+  const handleUpdateLeaveStatus = async (
+    id,
+    status,
+    { skdStatus = null, isPaidSick = null } = {}
+  ) => {
+    const targetLeave = state.leaveRequests.find((l) => l.id === id);
+    setState((prev) => ({
+      ...prev,
+      leaveRequests: prev.leaveRequests.map((l) => {
+        if (l.id !== id) return l;
+        const nextSkdStatus =
+          l.type === 'Sakit'
+            ? status === 'Disetujui'
+              ? skdStatus === 'verified' || isPaidSick === true
+                ? 'verified'
+                : skdStatus || (l.skdPhotoUrl ? 'rejected' : 'none')
+              : l.skdPhotoUrl
+              ? 'rejected'
+              : 'none'
+            : l.skdStatus;
+        const nextIsPaid =
+          l.type === 'Sakit' && status === 'Disetujui' && nextSkdStatus === 'verified';
+        return {
+          ...l,
+          status,
+          skdStatus: nextSkdStatus,
+          isPaidSick: nextIsPaid,
+          reviewedByName: activeUser.name,
+        };
+      }),
+    }));
+    try {
+      const saved = await dbUpdateLeaveStatus(id, status, { skdStatus, isPaidSick });
+      if (saved) {
+        setState((prev) => ({
+          ...prev,
+          leaveRequests: prev.leaveRequests.map((l) => (l.id === id ? saved : l)),
+        }));
+      }
       if (targetLeave?.userId) {
         dbSendWebPush({
           target: 'user',
@@ -648,9 +786,125 @@ export default function App() {
           url: '/?tab=leave&subtab=leave',
         });
       }
-      showToast(`Pengajuan izin ditandai: ${status}.`);
+      showToast(
+        targetLeave?.type === 'Sakit' && status === 'Disetujui' && (skdStatus === 'verified' || isPaidSick)
+          ? 'Sakit SKD Sah disetujui (dibayar pokok, tanpa transport).'
+          : `Pengajuan ditandai: ${status}.`
+      );
     } catch (err) {
       showToast(`Gagal memperbarui status izin: ${err.message}`);
+    }
+  };
+
+  const handleUpdateEmployeeSchedule = async (
+    empId,
+    { shiftStart, shiftEnd, offDayOfWeek }
+  ) => {
+    const target = state.users.find((u) => u.id === empId);
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === empId ? { ...u, shiftStart, shiftEnd, offDayOfWeek } : u
+      ),
+    }));
+    try {
+      await dbUpdateEmployeeSchedule(empId, { shiftStart, shiftEnd, offDayOfWeek });
+      showToast(`Jadwal shift & hari libur ${target?.name || 'karyawan'} tersimpan.`);
+    } catch (err) {
+      showToast(`Gagal menyimpan jadwal ke server: ${err.message}`);
+    }
+  };
+
+  const handleUpsertOffDayOverride = async (override) => {
+    const ovId = override.id || `off-${override.userId}-${override.dateKey}`;
+    const optimistic = {
+      id: ovId,
+      userId: override.userId,
+      dateKey: override.dateKey,
+      isOff: Boolean(override.isOff),
+      note: override.note || '',
+      updatedBy: activeUser.name,
+      updatedAt: new Date().toISOString(),
+    };
+    setState((prev) => {
+      const others = (prev.offDayOverrides || []).filter(
+        (o) => !(o.userId === override.userId && o.dateKey === override.dateKey)
+      );
+      return { ...prev, offDayOverrides: [optimistic, ...others] };
+    });
+    try {
+      const saved = await dbUpsertOffDayOverride(optimistic);
+      if (saved) {
+        setState((prev) => {
+          const others = (prev.offDayOverrides || []).filter(
+            (o) => !(o.userId === saved.userId && o.dateKey === saved.dateKey)
+          );
+          return { ...prev, offDayOverrides: [saved, ...others] };
+        });
+      }
+      showToast('Penyesuaian tanggal libur tersimpan.');
+    } catch (err) {
+      showToast(`Gagal simpan penyesuaian libur: ${err.message}`);
+    }
+  };
+
+  const handleDeleteOffDayOverride = async (id) => {
+    setState((prev) => ({
+      ...prev,
+      offDayOverrides: (prev.offDayOverrides || []).filter((o) => o.id !== id),
+    }));
+    try {
+      await dbDeleteOffDayOverride(id);
+      showToast('Penyesuaian tanggal libur dihapus.');
+    } catch (err) {
+      showToast(`Gagal menghapus penyesuaian libur: ${err.message}`);
+    }
+  };
+
+  const handleSubmitManagerReport = async ({ monthKey, notes, summary }) => {
+    const repId = `rep-${monthKey}`;
+    const optimistic = {
+      id: repId,
+      monthKey,
+      submittedById: activeUser.id,
+      submittedByName: activeUser.name,
+      summary,
+      notes,
+      status: 'Terkirim',
+      ownerReadAt: '',
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => {
+      const others = (prev.managerReports || []).filter((r) => r.id !== repId);
+      return { ...prev, managerReports: [optimistic, ...others] };
+    });
+    try {
+      const saved = await dbSubmitManagerReport(optimistic);
+      if (saved) {
+        setState((prev) => {
+          const others = (prev.managerReports || []).filter((r) => r.id !== saved.id);
+          return { ...prev, managerReports: [saved, ...others] };
+        });
+      }
+      showToast(`Laporan operasional ${formatMonthID(monthKey)} terkirim ke Owner.`);
+    } catch (err) {
+      showToast(`Gagal mengirim laporan ke server: ${err.message}`);
+    }
+  };
+
+  const handleMarkReportRead = async (id) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      managerReports: (prev.managerReports || []).map((r) =>
+        r.id === id ? { ...r, status: 'Diterima Owner', ownerReadAt: nowIso } : r
+      ),
+    }));
+    try {
+      await dbMarkManagerReportRead(id);
+      showToast('Laporan Manager Operasional ditandai diterima.');
+    } catch (err) {
+      showToast(`Gagal memperbarui status laporan: ${err.message}`);
     }
   };
 
@@ -766,8 +1020,8 @@ export default function App() {
     };
     setState((prev) => {
       const admins = prev.users.filter((u) => u.role === 'owner' || u.role === 'superadmin');
-      const emps = prev.users.filter((u) => u.role === 'employee');
-      return { ...prev, users: [...emps, newEmp, ...admins] };
+      const staff = prev.users.filter((u) => u.role === 'employee' || u.role === 'manager');
+      return { ...prev, users: [...staff, newEmp, ...admins] };
     });
     try {
       await dbUpsertEmployee(newEmp);
@@ -971,6 +1225,14 @@ export default function App() {
         { id: 'payroll', label: 'Gaji', Icon: IconWallet },
         { id: 'settings', label: 'Atur', Icon: IconSettings },
       ]
+    : isManager
+    ? [
+        { id: 'home', label: 'Absen', Icon: IconClock },
+        { id: 'team', label: 'Tim', Icon: IconTeam },
+        { id: 'schedule', label: 'Jadwal', Icon: IconHistory },
+        { id: 'leaves', label: 'Izin', Icon: IconLeave },
+        { id: 'report', label: 'Laporan', Icon: IconRecap },
+      ]
     : [
         { id: 'home', label: 'Absen', Icon: IconClock },
         { id: 'history', label: 'Riwayat', Icon: IconHistory },
@@ -978,7 +1240,7 @@ export default function App() {
         { id: 'leave', label: 'Ajukan', Icon: IconLeave },
       ];
 
-  const isBrandedHome = activeTab === 'home';
+  const isBrandedHome = activeTab === 'home' && !isManager;
 
   if (isSuperadmin) {
     return (
@@ -1039,7 +1301,11 @@ export default function App() {
                   : 'text-[var(--ink-secondary)]'
               }`}
             >
-              {isOwner ? 'Panel Owner' : 'Absensi Karyawan'}
+              {isOwner
+                ? 'Panel Owner'
+                : isManager
+                ? 'Manager Operasional'
+                : 'Absensi Karyawan'}
             </p>
           </div>
         </div>
@@ -1098,39 +1364,98 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <main className={`flex-1 pb-28 ${isBrandedHome ? '' : 'px-4 pt-4'}`}>
-        {!isOwner && activeTab === 'home' && (
+      <main
+        className={`flex-1 pb-28 ${
+          isBrandedHome || (isManager && activeTab === 'home') ? '' : 'px-4 pt-4'
+        }`}
+      >
+        {!isOwner && !isManager && activeTab === 'home' && (
           <EmployeeHome
             user={activeUser}
             shopConfig={state.shopConfig}
             todayRecord={todayRecord}
             records={state.records}
+            offDayOverrides={state.offDayOverrides || []}
             onOpenAttendance={(mode) => setAttendanceMode(mode)}
             onNavigateTab={(tab) => setActiveTab(tab)}
           />
         )}
-        {!isOwner && activeTab === 'history' && (
+        {!isOwner && !isManager && activeTab === 'history' && (
           <EmployeeHistory
             user={activeUser}
             records={state.records}
             onGoToClockIn={() => setActiveTab('home')}
           />
         )}
-        {!isOwner && activeTab === 'payslip' && (
+        {!isOwner && !isManager && activeTab === 'payslip' && (
           <EmployeePayslips
             user={activeUser}
             payslips={state.payslips}
             shopName={state.shopConfig.shopName}
           />
         )}
-        {!isOwner && activeTab === 'leave' && (
+        {!isOwner && !isManager && activeTab === 'leave' && (
           <EmployeeLeave
             user={activeUser}
             leaveRequests={state.leaveRequests}
             kasbonRequests={state.kasbonRequests || []}
             focusSubTab={deepLinkTarget}
             onSubmitLeave={handleSubmitLeave}
+            onUploadLeaveSkd={handleUploadLeaveSkd}
             onSubmitKasbon={handleSubmitKasbon}
+          />
+        )}
+
+        {isManager && activeTab === 'home' && (
+          <ManagerPersonalTab
+            user={activeUser}
+            shopConfig={state.shopConfig}
+            todayRecord={todayRecord}
+            records={state.records}
+            leaveRequests={state.leaveRequests}
+            kasbonRequests={state.kasbonRequests || []}
+            payslips={state.payslips}
+            offDayOverrides={state.offDayOverrides || []}
+            onOpenAttendance={(mode) => setAttendanceMode(mode)}
+            onSubmitLeave={handleSubmitLeave}
+            onUploadLeaveSkd={handleUploadLeaveSkd}
+            onSubmitKasbon={handleSubmitKasbon}
+          />
+        )}
+        {isManager && activeTab === 'team' && (
+          <ManagerTeamTab
+            users={state.users}
+            records={state.records}
+            offDayOverrides={state.offDayOverrides || []}
+            onManualAttendance={handleManualAttendance}
+            onDeleteAttendance={handleDeleteAttendance}
+          />
+        )}
+        {isManager && activeTab === 'schedule' && (
+          <ManagerScheduleTab
+            users={state.users}
+            offDayOverrides={state.offDayOverrides || []}
+            onUpdateSchedule={handleUpdateEmployeeSchedule}
+            onUpsertOffDayOverride={handleUpsertOffDayOverride}
+            onDeleteOffDayOverride={handleDeleteOffDayOverride}
+          />
+        )}
+        {isManager && activeTab === 'leaves' && (
+          <ManagerLeavesTab
+            currentUser={activeUser}
+            users={state.users}
+            leaveRequests={state.leaveRequests}
+            onUpdateLeaveStatus={handleUpdateLeaveStatus}
+          />
+        )}
+        {isManager && activeTab === 'report' && (
+          <ManagerReportTab
+            users={state.users}
+            records={state.records}
+            leaveRequests={state.leaveRequests}
+            offDayOverrides={state.offDayOverrides || []}
+            managerReports={state.managerReports || []}
+            onSubmitManagerReport={handleSubmitManagerReport}
           />
         )}
 
@@ -1140,11 +1465,14 @@ export default function App() {
             records={state.records}
             leaveRequests={state.leaveRequests}
             kasbonRequests={state.kasbonRequests || []}
+            offDayOverrides={state.offDayOverrides || []}
+            managerReports={state.managerReports || []}
             payrollAdjustments={state.payrollAdjustments}
             shopConfig={state.shopConfig}
             focusSection={deepLinkTarget}
             onUpdateLeaveStatus={handleUpdateLeaveStatus}
             onUpdateKasbonStatus={handleUpdateKasbonStatus}
+            onMarkReportRead={handleMarkReportRead}
             onManualAttendance={handleManualAttendance}
             onDeleteAttendance={handleDeleteAttendance}
             onNavigateTab={(tab) => setActiveTab(tab)}
@@ -1167,6 +1495,8 @@ export default function App() {
             shopConfig={state.shopConfig}
             payrollAdjustments={state.payrollAdjustments}
             kasbonRequests={state.kasbonRequests || []}
+            leaveRequests={state.leaveRequests}
+            offDayOverrides={state.offDayOverrides || []}
             payslips={state.payslips}
             onSaveAdjustment={handleSaveAdjustment}
             onPublishPayslip={handlePublishPayslip}
@@ -1193,7 +1523,11 @@ export default function App() {
         aria-label="Navigasi utama"
         className="fixed sm:sticky bottom-0 left-0 right-0 z-30 mx-auto w-full max-w-md border-t border-[var(--border-subtle)] bg-[var(--surface-white)] shadow-[0_-4px_16px_rgba(35,26,20,0.07)] safe-bottom"
       >
-        <div className="grid grid-cols-4 px-2 pt-1.5 pb-1 gap-1">
+        <div
+          className={`grid px-2 pt-1.5 pb-1 gap-1 ${
+            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+          }`}
+        >
           {navItems.map(({ id, label, Icon }) => {
             const isActive = activeTab === id;
             const activeAccent = isOwner

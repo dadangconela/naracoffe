@@ -105,12 +105,19 @@ export default function PayslipModal({
               <p className="text-[var(--ink-secondary)]">Kehadiran</p>
               <p className="font-bold text-[var(--ink-primary)] tabular-nums mt-0.5">
                 {slip.presentDays} hari
+                {Number(slip.requiredWorkDays || 0) > 0
+                  ? ` / ${slip.requiredWorkDays} wajib`
+                  : ''}
               </p>
             </div>
             <div>
-              <p className="text-[var(--ink-secondary)]">Lembur (Jam Penuh)</p>
+              <p className="text-[var(--ink-secondary)]">
+                {Number(slip.paidSickDays || 0) > 0 ? 'Sakit SKD Sah | Lembur' : 'Lembur (Jam Penuh)'}
+              </p>
               <p className="font-bold text-[var(--ink-primary)] tabular-nums mt-0.5">
-                {slip.overtimeHours} jam
+                {Number(slip.paidSickDays || 0) > 0
+                  ? `${slip.paidSickDays} hr SKD | ${slip.overtimeHours} jam`
+                  : `${slip.overtimeHours} jam`}
               </p>
             </div>
           </div>
@@ -121,7 +128,17 @@ export default function PayslipModal({
               Rincian Penerimaan
             </p>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--ink-primary)]">Gaji Pokok</span>
+              <div>
+                <p className="text-[var(--ink-primary)]">
+                  {Number(slip.requiredWorkDays || 0) > 0 ? 'Gaji Pokok Prorata' : 'Gaji Pokok'}
+                </p>
+                {Number(slip.requiredWorkDays || 0) > 0 && (
+                  <p className="text-xs text-[var(--ink-secondary)] tabular-nums">
+                    {(slip.paidDays ?? (slip.presentDays + (slip.paidSickDays || 0)))}/{slip.requiredWorkDays} hr dibayar
+                    {Number(slip.paidSickDays || 0) > 0 ? ` (${slip.paidSickDays} hr SKD sah)` : ''}
+                  </p>
+                )}
+              </div>
               <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
                 {formatRupiah(slip.baseSalary)}
               </span>
@@ -130,7 +147,7 @@ export default function PayslipModal({
               <div>
                 <p className="text-[var(--ink-primary)]">Uang Transportasi</p>
                 <p className="text-xs text-[var(--ink-secondary)] tabular-nums">
-                  {slip.presentDays} hari x {formatRupiah(slip.transportPerDay)}
+                  {slip.presentDays} hari hadir x {formatRupiah(slip.transportPerDay)}
                 </p>
               </div>
               <span className="font-semibold text-[var(--ink-primary)] tabular-nums">

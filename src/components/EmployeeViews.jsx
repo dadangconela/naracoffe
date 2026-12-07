@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   calculateDurationMinutes,
   formatDateID,
@@ -10,10 +10,15 @@ import {
 import { formatDistance } from '../utils/geo';
 import {
   calculateOvertimeFullHours,
+  computeSkdDeadlineIso,
   formatMonthID,
   formatRupiah,
+  getDayOfWeekLabel,
   getMonthKey,
+  isDateOffForEmployee,
+  isSkdUploadLate,
 } from '../utils/payroll';
+import { compressFileToMaxKB } from '../utils/imageCompress';
 import {
   IconAlert,
   IconCamera,
@@ -76,6 +81,7 @@ export function EmployeeHome({
   shopConfig,
   todayRecord,
   records,
+  offDayOverrides = [],
   onOpenAttendance,
   onNavigateTab,
 }) {
@@ -152,9 +158,14 @@ export function EmployeeHome({
               Halo, {user.name}
             </h1>
           </div>
-          <span className="rounded-xl bg-white/15 border border-white/25 px-3 py-1.5 text-xs font-semibold text-white tabular-nums shrink-0">
-            Shift {user.shiftStart} - {user.shiftEnd}
-          </span>
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <span className="rounded-xl bg-white/15 border border-white/25 px-3 py-1.5 text-xs font-semibold text-white tabular-nums">
+              Shift {user.shiftStart} - {user.shiftEnd}
+            </span>
+            <span className="rounded-lg bg-[#094A16]/70 px-2.5 py-0.5 text-[11px] font-semibold text-[#D7F5DF]">
+              Off rutin: {getDayOfWeekLabel(user.offDayOfWeek)}
+            </span>
+          </div>
         </div>
 
         <p className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#094A16]/70 px-2.5 py-1 text-xs text-[#D7F5DF]">
@@ -357,6 +368,7 @@ export function EmployeeHome({
                 const isToday = day.dateKey === todayKey;
                 const isSelected = day.dateKey === selectedDateKey;
                 const rec = userRecordsByDate.get(day.dateKey);
+                const isOffDay = isDateOffForEmployee(user, day.dateKey, offDayOverrides);
                 return (
                   <button
                     key={day.dateKey}
@@ -369,6 +381,8 @@ export function EmployeeHome({
                         ? 'border-[var(--brand-green)] bg-[var(--brand-green)] text-white shadow-sm'
                         : isToday
                         ? 'border-[var(--brand-green)] bg-[var(--brand-green-soft)] text-[var(--ink-primary)]'
+                        : isOffDay
+                        ? 'border-[var(--accent-coffee)]/35 bg-[var(--accent-coffee-soft)]/50 text-[var(--ink-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-cream)] text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]'
                     }`}
                   >
@@ -393,6 +407,15 @@ export function EmployeeHome({
                           }`}
                         >
                           <IconCheck className="w-2.5 h-2.5" />
+                        </span>
+                      ) : isOffDay ? (
+                        <span
+                          title="Jadwal Libur / Off"
+                          className={`text-[9px] font-bold uppercase ${
+                            isSelected ? 'text-white' : 'text-[var(--accent-coffee)]'
+                          }`}
+                        >
+                          Off
                         </span>
                       ) : (
                         <span
@@ -604,7 +627,7 @@ export function EmployeeHome({
                   Izin & Kasbon
                 </p>
                 <p className="text-[11px] text-[var(--ink-secondary)]">
-                  Ajukan ke Owner
+                  {user.role === 'manager' ? 'Ajukan ke Owner' : 'Izin ke Manager, Kasbon ke Owner'}
                 </p>
               </div>
             </button>
@@ -856,6 +879,7 @@ export function EmployeeLeave({
   kasbonRequests = [],
   focusSubTab = null,
   onSubmitLeave,
+  onUploadLeaveSkd,
   onSubmitKasbon,
 }) {
   const [subTab, setSubTab] = useState(() =>
@@ -870,8 +894,15 @@ export function EmployeeLeave({
   const [type, setType] = useState('Izin');
   const [dateKey, setDateKey] = useState(() => getTodayKey());
   const [reason, setReason] = useState('');
+  const [skdPhotoDataUrl, setSkdPhotoDataUrl] = useState('');
+  const [skdUploadingId, setSkdUploadingId] = useState(null);
+  const [skdPreviewUrl, setSkdPreviewUrl] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const skdFileInputRef = useRef(null);
+
+  const isManagerSelf = user.role === 'manager';
+  const leaveApproverLabel = isManagerSelf ? 'Owner' : 'Manager Operasional';
 
   // Form Kasbon
   const [kasbonAmount, setKasbonAmount] = useState('');
@@ -888,22 +919,63 @@ export function EmployeeLeave({
     .filter((k) => k.userId === user.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  const handleSubmit = (e) => {
+  const handleSelectInitialSkd = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg('');
+    try {
+      const compressed = await compressFileToMaxKB(file, {
+        maxBytes: 100 * 1024,
+        maxWidth: 900,
+        squareCrop: false,
+      });
+      setSkdPhotoDataUrl(compressed.dataUrl);
+    } catch (err) {
+      setErrorMsg(err?.message || 'Gagal memproses foto SKD.');
+    }
+    e.target.value = '';
+  };
+
+  const handleUploadFollowupSkd = async (reqId, file) => {
+    if (!file || !onUploadLeaveSkd) return;
+    setSkdUploadingId(reqId);
+    setErrorMsg('');
+    try {
+      const compressed = await compressFileToMaxKB(file, {
+        maxBytes: 100 * 1024,
+        maxWidth: 900,
+        squareCrop: false,
+      });
+      await onUploadLeaveSkd(reqId, compressed.dataUrl);
+    } catch (err) {
+      setErrorMsg(err?.message || 'Gagal mengunggah foto SKD.');
+    } finally {
+      setSkdUploadingId(null);
+    }
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
     if (!reason.trim()) {
-      setErrorMsg('Tuliskan alasan singkat agar Owner dapat meninjau pengajuan Anda.');
+      setErrorMsg(`Tuliskan alasan singkat agar ${leaveApproverLabel} dapat meninjau pengajuan Anda.`);
       return;
     }
-    onSubmitLeave({
+    await onSubmitLeave({
       userId: user.id,
       type,
       dateKey,
       reason: reason.trim(),
+      skdPhotoDataUrl: type === 'Sakit' ? skdPhotoDataUrl : '',
     });
     setReason('');
-    setSuccessMsg('Pengajuan izin terkirim ke Owner.');
+    setSkdPhotoDataUrl('');
+    setSuccessMsg(
+      type === 'Sakit' && !skdPhotoDataUrl
+        ? `Pengajuan sakit terkirim ke ${leaveApproverLabel}. Lampirkan foto SKD maksimal 2 hari (H+2) agar tetap dibayar.`
+        : `Pengajuan ${type.toLowerCase()} terkirim ke ${leaveApproverLabel}.`
+    );
   };
 
   const handleSubmitKasbonForm = (e) => {
@@ -1175,6 +1247,60 @@ export function EmployeeLeave({
           />
         </div>
 
+        {type === 'Sakit' && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3.5 space-y-2.5">
+            <div className="space-y-1">
+              <p className="text-xs font-bold text-[var(--ink-primary)]">
+                Surat Keterangan Dokter (SKD)
+              </p>
+              <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                Sakit tetap dibayar gaji pokok (tanpa uang transport) bila disetujui dengan SKD sah. Foto SKD bisa dilampirkan sekarang atau menyusul maksimal 2 hari (H+2).
+              </p>
+            </div>
+            <input
+              ref={skdFileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleSelectInitialSkd}
+              className="hidden"
+            />
+            {skdPhotoDataUrl ? (
+              <div className="flex items-center gap-3">
+                <img
+                  src={skdPhotoDataUrl}
+                  alt="Pratinjau foto SKD"
+                  className="h-16 w-20 rounded-xl border border-[var(--border-control)] object-cover"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => skdFileInputRef.current?.click()}
+                    className="press-feedback min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)]"
+                  >
+                    Ganti Foto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSkdPhotoDataUrl('')}
+                    className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
+                  >
+                    Hapus
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => skdFileInputRef.current?.click()}
+                className="press-feedback w-full min-h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-2.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]/50"
+              >
+                <IconCamera className="w-4 h-4 text-[var(--brand-green)]" />
+                Lampirkan Foto SKD (Opsional, bisa menyusul H+2)
+              </button>
+            )}
+          </div>
+        )}
+
         {errorMsg && (
           <p role="alert" className="rounded-xl bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs font-semibold text-[var(--danger)]">
             {errorMsg}
@@ -1190,7 +1316,7 @@ export function EmployeeLeave({
           type="submit"
           className="press-feedback w-full min-h-12 rounded-xl bg-[var(--brand-green)] px-4 py-3 text-sm font-bold text-white hover:bg-[var(--brand-green-dark)]"
         >
-          Kirim Pengajuan ke Owner
+          Kirim Pengajuan ke {leaveApproverLabel}
         </button>
       </form>
 
@@ -1201,38 +1327,170 @@ export function EmployeeLeave({
         {myRequests.length === 0 ? (
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center">
             <p className="text-xs text-[var(--ink-secondary)]">
-              Belum ada pengajuan izin atau tukar shift.
+              Belum ada pengajuan izin, sakit, atau tukar shift.
             </p>
           </div>
         ) : (
           <ul className="space-y-2.5">
-            {myRequests.map((req) => (
-              <li
-                key={req.id}
-                className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-[var(--ink-primary)]">
-                    {req.type} | {formatDateID(req.dateKey)}
-                  </span>
-                  <span
-                    className={`rounded-lg px-2 py-0.5 text-xs font-semibold ${
-                      req.status === 'Disetujui'
-                        ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
-                        : req.status === 'Ditolak'
-                        ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
-                        : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
-                    }`}
-                  >
-                    {req.status}
-                  </span>
-                </div>
-                <p className="text-xs text-[var(--ink-secondary)]">{req.reason}</p>
-              </li>
-            ))}
+            {myRequests.map((req) => {
+              const isSick = req.type === 'Sakit';
+              const deadlineIso =
+                req.skdDeadlineAt || computeSkdDeadlineIso(req.createdAt, req.dateKey);
+              const isPastDeadline = isSick && !req.skdPhotoUrl && isSkdUploadLate(req);
+              const canUploadSkd =
+                isSick &&
+                req.skdStatus !== 'verified' &&
+                req.status !== 'Ditolak' &&
+                Boolean(onUploadLeaveSkd);
+
+              return (
+                <li
+                  key={req.id}
+                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[var(--ink-primary)]">
+                      {req.type} | {formatDateID(req.dateKey)}
+                    </span>
+                    <span
+                      className={`rounded-lg px-2 py-0.5 text-xs font-semibold shrink-0 ${
+                        req.status === 'Disetujui'
+                          ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                          : req.status === 'Ditolak'
+                          ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                          : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                      }`}
+                    >
+                      {req.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--ink-secondary)]">{req.reason}</p>
+
+                  {isSick && (
+                    <div className="rounded-xl bg-[var(--bg-cream)] p-3 space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {req.skdStatus === 'verified' ? (
+                          <span className="rounded-lg bg-[var(--brand-green-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--brand-green)]">
+                            SKD Sah (Dibayar, Tanpa Transport)
+                          </span>
+                        ) : req.skdStatus === 'pending' ? (
+                          <span className="rounded-lg bg-[var(--accent-coffee-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent-coffee)]">
+                            SKD Menunggu Verifikasi
+                          </span>
+                        ) : req.skdStatus === 'rejected' ? (
+                          <span className="rounded-lg bg-[var(--danger-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--danger)]">
+                            Tanpa SKD Sah (Tidak Dibayar)
+                          </span>
+                        ) : (
+                          <span className="rounded-lg bg-[var(--surface-tint)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                            Belum Unggah SKD
+                          </span>
+                        )}
+
+                        {(req.skdLate || isPastDeadline) && (
+                          <span className="rounded-lg bg-[var(--danger-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--danger)]">
+                            SKD Terlambat (&gt; 2 hari)
+                          </span>
+                        )}
+                      </div>
+
+                      {!req.skdPhotoUrl && req.status !== 'Ditolak' && (
+                        <p className="text-[11px] text-[var(--ink-secondary)]">
+                          Batas unggah normal H+2:{' '}
+                          <strong className="text-[var(--ink-primary)]">
+                            {new Date(deadlineIso).toLocaleDateString('id-ID', {
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </strong>
+                          {isPastDeadline
+                            ? '. Anda tetap bisa mengunggah SKD, namun akan ditandai terlambat untuk ditinjau.'
+                            : ''}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {req.skdPhotoUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setSkdPreviewUrl(req.skdPhotoUrl)}
+                            className="press-feedback min-h-11 inline-flex items-center gap-2 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-1.5 text-xs font-bold text-[var(--ink-primary)]"
+                          >
+                            <img
+                              src={req.skdPhotoUrl}
+                              alt="Foto SKD"
+                              className="h-7 w-9 rounded object-cover"
+                            />
+                            Lihat SKD
+                          </button>
+                        )}
+                        {canUploadSkd && (
+                          <label className="press-feedback cursor-pointer min-h-11 inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand-green)] px-3.5 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]">
+                            <IconCamera className="w-4 h-4" />
+                            <span>
+                              {skdUploadingId === req.id
+                                ? 'Mengunggah...'
+                                : req.skdPhotoUrl
+                                ? 'Ganti Foto SKD'
+                                : 'Unggah SKD'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={skdUploadingId === req.id}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleUploadFollowupSkd(req.id, f);
+                                e.target.value = '';
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
+
+      {skdPreviewUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#231A14]/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau Surat Keterangan Dokter"
+          onClick={() => setSkdPreviewUrl('')}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--surface-white)] p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                Foto Surat Keterangan Dokter (SKD)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSkdPreviewUrl('')}
+                aria-label="Tutup pratinjau SKD"
+                className="press-feedback flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--ink-primary)]"
+              >
+                <IconClose className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={skdPreviewUrl}
+              alt="Surat Keterangan Dokter"
+              className="max-h-[70dvh] w-full rounded-xl border border-[var(--border-subtle)] object-contain bg-[var(--bg-cream)]"
+            />
+          </div>
+        </div>
+      )}
         </>
       )}
     </div>

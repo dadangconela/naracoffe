@@ -6,6 +6,8 @@ import {
   calculateOvertimeFullHours,
   computeMonthlyPayroll,
   getMonthKey,
+  isDateOffForEmployee,
+  isOperationalStaff,
 } from './payroll';
 
 export function shiftDateKey(dateKey, deltaDays) {
@@ -36,17 +38,24 @@ export function getLast7DaysMeta(now = new Date()) {
  * 1. Karyawan aktif yang jam masuk shift-nya (+ toleransi) sudah lewat tapi belum absen.
  * 2. Karyawan yang lupa absen pulang pada tanggal sebelumnya.
  */
-export function computeOwnerAlerts(users, records, shopConfig, now = new Date()) {
+export function computeOwnerAlerts(
+  users,
+  records,
+  shopConfig,
+  now = new Date(),
+  offDayOverrides = []
+) {
   const todayKey = getTodayKey(now);
   const tolerance = Number(shopConfig.lateToleranceMinutes ?? 10);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
   const activeEmployees = users.filter(
-    (u) => u.role === 'employee' && u.isActive !== false
+    (u) => isOperationalStaff(u) && u.isActive !== false
   );
 
   const missedClockIn = [];
   for (const emp of activeEmployees) {
+    if (isDateOffForEmployee(emp, todayKey, offDayOverrides)) continue;
     const hasToday = records.some(
       (r) => r.userId === emp.id && r.dateKey === todayKey
     );
@@ -88,7 +97,7 @@ export function computeOwnerAlerts(users, records, shopConfig, now = new Date())
 export function computeLast7DaysTrend(users, records, now = new Date()) {
   const activeCount = Math.max(
     1,
-    users.filter((u) => u.role === 'employee' && u.isActive !== false).length
+    users.filter((u) => isOperationalStaff(u) && u.isActive !== false).length
   );
   const days = getLast7DaysMeta(now);
 
@@ -112,7 +121,7 @@ export function computeLast7DaysTrend(users, records, now = new Date()) {
  */
 export function computeDisciplineReport(users, records, monthKey = getMonthKey()) {
   const activeEmployees = users.filter(
-    (u) => u.role === 'employee' && u.isActive !== false
+    (u) => isOperationalStaff(u) && u.isActive !== false
   );
 
   return activeEmployees.map((emp) => {
@@ -158,9 +167,11 @@ export function computeMonthlyPayrollBurn(
   records,
   payrollAdjustments = {},
   kasbonRequests = [],
-  monthKey = getMonthKey()
+  monthKey = getMonthKey(),
+  leaveRequests = [],
+  offDayOverrides = []
 ) {
-  const employees = users.filter((u) => u.role === 'employee');
+  const employees = users.filter((u) => isOperationalStaff(u));
   let totalBase = 0;
   let totalTransport = 0;
   let totalOvertime = 0;
@@ -171,7 +182,15 @@ export function computeMonthlyPayrollBurn(
 
   for (const emp of employees) {
     const adj = payrollAdjustments[`${emp.id}-${monthKey}`] || {};
-    const calc = computeMonthlyPayroll(emp, records, monthKey, adj, kasbonRequests);
+    const calc = computeMonthlyPayroll(
+      emp,
+      records,
+      monthKey,
+      adj,
+      kasbonRequests,
+      leaveRequests,
+      offDayOverrides
+    );
     totalBase += calc.baseSalary;
     totalTransport += calc.transportTotal;
     totalOvertime += calc.overtimeTotal;

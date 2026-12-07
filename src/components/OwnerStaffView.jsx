@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react';
 import { formatDateID } from '../utils/storage';
-import { formatRupiah } from '../utils/payroll';
+import {
+  DAY_OF_WEEK_OPTIONS,
+  formatRupiah,
+  getDayOfWeekLabel,
+  isOperationalStaff,
+} from '../utils/payroll';
 import { compressFileToMaxKB } from '../utils/imageCompress';
 import CurrencyInput from './CurrencyInput';
 import { IconCamera, IconClose, IconEdit, IconPlus, IconTrash } from './Icons';
@@ -25,7 +30,7 @@ export default function OwnerStaffView({
   layout = 'mobile',
   embedded = false,
 }) {
-  const employees = users.filter((u) => u.role === 'employee');
+  const employees = users.filter((u) => isOperationalStaff(u));
   const activeCount = employees.filter((e) => e.isActive !== false).length;
 
   const photoInputRef = useRef(null);
@@ -34,6 +39,7 @@ export default function OwnerStaffView({
   const [deleteTarget, setDeleteTarget] = useState(null);
 
   const [name, setName] = useState('');
+  const [role, setRole] = useState('employee');
   const [position, setPosition] = useState('Barista');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('123456');
@@ -45,6 +51,7 @@ export default function OwnerStaffView({
   const [joinDate, setJoinDate] = useState('');
   const [shiftStart, setShiftStart] = useState('08:00');
   const [shiftEnd, setShiftEnd] = useState('16:00');
+  const [offDayOfWeek, setOffDayOfWeek] = useState(1);
   const [baseSalary, setBaseSalary] = useState(String(shopConfig.defaultBaseSalary ?? 2000000));
   const [transportPerDay, setTransportPerDay] = useState(
     String(shopConfig.defaultTransportPerDay ?? 10000)
@@ -56,6 +63,7 @@ export default function OwnerStaffView({
 
   const openAddModal = () => {
     setName('');
+    setRole('employee');
     setPosition('Barista');
     setUsername('');
     setPassword('123456');
@@ -67,6 +75,7 @@ export default function OwnerStaffView({
     setJoinDate('');
     setShiftStart('08:00');
     setShiftEnd('16:00');
+    setOffDayOfWeek(1);
     setBaseSalary(String(shopConfig.defaultBaseSalary ?? 2000000));
     setTransportPerDay(String(shopConfig.defaultTransportPerDay ?? 10000));
     setOvertimePerHour(String(shopConfig.defaultOvertimePerHour ?? 8000));
@@ -76,6 +85,7 @@ export default function OwnerStaffView({
 
   const openEditModal = (emp) => {
     setName(emp.name || '');
+    setRole(emp.role === 'manager' ? 'manager' : 'employee');
     setPosition(emp.position || 'Barista');
     setUsername(emp.username || '');
     setPassword('');
@@ -87,6 +97,7 @@ export default function OwnerStaffView({
     setJoinDate(emp.joinDate || '');
     setShiftStart(emp.shiftStart || '08:00');
     setShiftEnd(emp.shiftEnd || '16:00');
+    setOffDayOfWeek(Number(emp.offDayOfWeek ?? 1));
     setBaseSalary(String(emp.baseSalary ?? shopConfig.defaultBaseSalary ?? 2000000));
     setTransportPerDay(
       String(emp.transportPerDay ?? shopConfig.defaultTransportPerDay ?? 10000)
@@ -127,7 +138,8 @@ export default function OwnerStaffView({
 
     const payload = {
       name: name.trim(),
-      position: position.trim() || 'Barista',
+      role: role === 'manager' ? 'manager' : 'employee',
+      position: position.trim() || (role === 'manager' ? 'Manager Operasional' : 'Barista'),
       username: cleanUsername,
       password:
         formModal.mode === 'add'
@@ -141,6 +153,7 @@ export default function OwnerStaffView({
       joinDate,
       shiftStart,
       shiftEnd,
+      offDayOfWeek: Number(offDayOfWeek ?? 1),
       baseSalary: Math.max(0, Number(baseSalary) || 0),
       transportPerDay: Math.max(0, Number(transportPerDay) || 0),
       overtimePerHour: Math.max(0, Number(overtimePerHour) || 0),
@@ -356,9 +369,14 @@ export default function OwnerStaffView({
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-[var(--ink-primary)] truncate group-hover:text-[var(--brand-green)]">
                         {emp.name}
+                        {emp.role === 'manager' && (
+                          <span className="ml-1.5 rounded bg-[var(--accent-coffee-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-coffee)]">
+                            Manager Ops
+                          </span>
+                        )}
                       </p>
                       <p className="text-xs text-[var(--ink-secondary)] tabular-nums">
-                        {emp.position || 'Barista'} | Shift {emp.shiftStart} - {emp.shiftEnd}
+                        {emp.position || 'Barista'} | Shift {emp.shiftStart} - {emp.shiftEnd} | Off {getDayOfWeekLabel(emp.offDayOfWeek)}
                       </p>
                       <p className="text-[11px] text-[var(--ink-secondary)] truncate mt-0.5">
                         {emp.phone ? emp.phone : 'No. HP belum diisi'}
@@ -584,6 +602,38 @@ export default function OwnerStaffView({
                 </div>
               </div>
 
+              {/* Role Akun */}
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-[var(--ink-primary)]">
+                  Role Akun
+                </span>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--bg-cream)] p-1 border border-[var(--border-subtle)]">
+                  {[
+                    { value: 'employee', label: 'Karyawan' },
+                    { value: 'manager', label: 'Manager Operasional' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={role === opt.value}
+                      onClick={() => {
+                        setRole(opt.value);
+                        if (opt.value === 'manager' && (!position || position === 'Barista')) {
+                          setPosition('Manager Operasional');
+                        }
+                      }}
+                      className={`press-feedback min-h-11 rounded-lg px-2 py-2 text-xs font-bold ${
+                        role === opt.value
+                          ? 'bg-[var(--brand-green)] text-white shadow-sm'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-white)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label htmlFor="sf-name" className="block text-xs font-semibold text-[var(--ink-primary)]">
@@ -733,8 +783,25 @@ export default function OwnerStaffView({
               {/* Jadwal Shift */}
               <div className="ticket-divider pt-3 space-y-3">
                 <p className="text-xs font-bold text-[var(--ink-secondary)]">
-                  Jadwal Shift & Tarif Gaji
+                  Jadwal Shift, Hari Libur & Tarif Gaji
                 </p>
+                <div className="space-y-1.5">
+                  <label htmlFor="sf-offday" className="block text-xs font-semibold text-[var(--ink-primary)]">
+                    Hari Libur Rutin (1 hari/minggu)
+                  </label>
+                  <select
+                    id="sf-offday"
+                    value={offDayOfWeek}
+                    onChange={(e) => setOffDayOfWeek(Number(e.target.value))}
+                    className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm text-[var(--ink-primary)]"
+                  >
+                    {DAY_OF_WEEK_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label htmlFor="sf-start" className="block text-xs font-semibold text-[var(--ink-primary)]">

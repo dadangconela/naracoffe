@@ -173,6 +173,10 @@ function mapUserFromDb(row) {
     password: '',
     shiftStart: row.shift_start || '08:00',
     shiftEnd: row.shift_end || '16:00',
+    offDayOfWeek:
+      row.off_day_of_week !== null && row.off_day_of_week !== undefined
+        ? Number(row.off_day_of_week)
+        : 1,
     isActive: row.is_active !== false && row.is_active !== 0,
     baseSalary: row.base_salary ?? 2000000,
     transportPerDay: row.transport_per_day ?? 10000,
@@ -196,6 +200,7 @@ function mapUserToDb(u) {
     password: u.password || '',
     shift_start: u.shiftStart || '08:00',
     shift_end: u.shiftEnd || '16:00',
+    off_day_of_week: Number(u.offDayOfWeek ?? 1),
     is_active: u.isActive !== false,
     base_salary: Number(u.baseSalary ?? 2000000),
     transport_per_day: Number(u.transportPerDay ?? 10000),
@@ -234,6 +239,48 @@ function mapLeaveFromDb(row) {
     dateKey: row.date_key,
     reason: row.reason,
     status: row.status,
+    skdPhotoUrl: row.skd_photo_url || '',
+    skdUploadedAt: row.skd_uploaded_at || '',
+    skdDeadlineAt: row.skd_deadline_at || '',
+    skdLate: Boolean(row.skd_late),
+    skdStatus: row.skd_status || 'none',
+    isPaidSick: Boolean(row.is_paid_sick),
+    reviewedByName: row.reviewed_by_name || '',
+    createdAt: row.created_at,
+  };
+}
+
+function mapOffDayOverrideFromDb(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    dateKey: row.date_key,
+    isOff: Boolean(row.is_off),
+    note: row.note || '',
+    updatedBy: row.updated_by || '',
+    updatedAt: row.updated_at || '',
+  };
+}
+
+function mapManagerReportFromDb(row) {
+  let summary = {};
+  try {
+    summary =
+      typeof row.summary_json === 'string'
+        ? JSON.parse(row.summary_json || '{}')
+        : row.summary_json || {};
+  } catch {
+    summary = {};
+  }
+  return {
+    id: row.id,
+    monthKey: row.month_key,
+    submittedById: row.submitted_by_id,
+    submittedByName: row.submitted_by_name,
+    summary,
+    notes: row.notes || '',
+    status: row.status || 'Terkirim',
+    ownerReadAt: row.owner_read_at || '',
     createdAt: row.created_at,
   };
 }
@@ -262,8 +309,13 @@ function mapPayslipFromDb(row) {
     employeeName: row.employee_name,
     employeePosition: row.employee_position || 'Barista',
     monthKey: row.month_key,
+    requiredWorkDays: row.required_work_days ?? 0,
+    offDaysCount: row.off_days_count ?? 0,
     presentDays: row.present_days ?? 0,
+    paidSickDays: row.paid_sick_days ?? 0,
+    paidDays: (row.present_days ?? 0) + (row.paid_sick_days ?? 0),
     overtimeHours: row.overtime_hours ?? 0,
+    monthlyBaseSalary: row.monthly_base_salary ?? row.base_salary ?? 0,
     baseSalary: row.base_salary ?? 0,
     transportPerDay: row.transport_per_day ?? 0,
     transportTotal: row.transport_total ?? 0,
@@ -305,6 +357,8 @@ function normalizeFetchedBundle(raw) {
     kasbonRequests: (raw?.kasbonRequests || []).map(mapKasbonFromDb),
     payrollAdjustments,
     payslips: (raw?.payslips || []).map(mapPayslipFromDb),
+    offDayOverrides: (raw?.offDayOverrides || []).map(mapOffDayOverrideFromDb),
+    managerReports: (raw?.managerReports || []).map(mapManagerReportFromDb),
   };
 }
 
@@ -600,35 +654,159 @@ export async function dbInsertLeave(req) {
     type: req.type,
     date_key: req.dateKey,
     reason: req.reason,
+    skd_photo_url: req.skdPhotoUrl || '',
     created_at: req.createdAt,
   };
   if (isLocalDbEnabled) {
-    await localApi('/leaves', { method: 'POST', body: JSON.stringify(payload) });
-    return;
+    const res = await localApi('/leaves', { method: 'POST', body: JSON.stringify(payload) });
+    return res?.record ? mapLeaveFromDb(res.record) : null;
   }
-  if (!isSupabaseConfigured || !supabase) return;
-  await supabaseRpc('nara_insert_leave', {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const data = await supabaseRpc('nara_insert_leave', {
     p_token: getSessionToken(),
     p_payload: payload,
   });
   emitRealtimeSignal('leave');
+  return data ? mapLeaveFromDb(data) : null;
 }
 
-export async function dbUpdateLeaveStatus(id, status) {
+export async function dbUploadLeaveSkd(id, skdPhotoUrl) {
   if (isLocalDbEnabled) {
-    await localApi(`/leaves/${encodeURIComponent(id)}`, {
+    const res = await localApi(`/leaves/${encodeURIComponent(id)}/skd`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ skdPhotoUrl }),
+    });
+    return res?.record ? mapLeaveFromDb(res.record) : null;
+  }
+  if (!isSupabaseConfigured || !supabase) return null;
+  const data = await supabaseRpc('nara_upload_leave_skd', {
+    p_token: getSessionToken(),
+    p_id: id,
+    p_skd_photo_url: skdPhotoUrl,
+  });
+  emitRealtimeSignal('leave');
+  return data ? mapLeaveFromDb(data) : null;
+}
+
+export async function dbUpdateLeaveStatus(id, status, { skdStatus = null, isPaidSick = null } = {}) {
+  if (isLocalDbEnabled) {
+    const res = await localApi(`/leaves/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, skdStatus, isPaidSick }),
+    });
+    return res?.record ? mapLeaveFromDb(res.record) : null;
+  }
+  if (!isSupabaseConfigured || !supabase) return null;
+  const data = await supabaseRpc('nara_update_leave_status', {
+    p_token: getSessionToken(),
+    p_id: id,
+    p_status: status,
+    p_skd_status: skdStatus,
+    p_is_paid_sick: isPaidSick,
+  });
+  emitRealtimeSignal('leave');
+  return data ? mapLeaveFromDb(data) : null;
+}
+
+export async function dbUpdateEmployeeSchedule(empId, { shiftStart, shiftEnd, offDayOfWeek }) {
+  const payload = {
+    shift_start: shiftStart || '08:00',
+    shift_end: shiftEnd || '16:00',
+    off_day_of_week: Number(offDayOfWeek ?? 1),
+  };
+  if (isLocalDbEnabled) {
+    await localApi(`/employees/${encodeURIComponent(empId)}/schedule`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     });
     return;
   }
   if (!isSupabaseConfigured || !supabase) return;
-  await supabaseRpc('nara_update_leave_status', {
+  await supabaseRpc('nara_update_employee_schedule', {
+    p_token: getSessionToken(),
+    p_emp_id: empId,
+    p_shift_start: payload.shift_start,
+    p_shift_end: payload.shift_end,
+    p_off_day_of_week: payload.off_day_of_week,
+  });
+  emitRealtimeSignal('schedule');
+}
+
+export async function dbUpsertOffDayOverride(override) {
+  const payload = {
+    id: override.id || `off-${override.userId}-${override.dateKey}`,
+    user_id: override.userId,
+    date_key: override.dateKey,
+    is_off: Boolean(override.isOff),
+    note: override.note || '',
+  };
+  if (isLocalDbEnabled) {
+    const res = await localApi('/off-days', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res?.record ? mapOffDayOverrideFromDb(res.record) : null;
+  }
+  if (!isSupabaseConfigured || !supabase) return null;
+  const data = await supabaseRpc('nara_upsert_off_day_override', {
+    p_token: getSessionToken(),
+    p_payload: payload,
+  });
+  emitRealtimeSignal('schedule');
+  return data ? mapOffDayOverrideFromDb(data) : null;
+}
+
+export async function dbDeleteOffDayOverride(id) {
+  if (isLocalDbEnabled) {
+    await localApi(`/off-days/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return;
+  }
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabaseRpc('nara_delete_off_day_override', {
     p_token: getSessionToken(),
     p_id: id,
-    p_status: status,
   });
-  emitRealtimeSignal('leave');
+  emitRealtimeSignal('schedule');
+}
+
+export async function dbSubmitManagerReport(report) {
+  const payload = {
+    id: report.id || `rep-${report.monthKey}-${Date.now()}`,
+    month_key: report.monthKey,
+    summary_json: JSON.stringify(report.summary || {}),
+    notes: report.notes || '',
+  };
+  if (isLocalDbEnabled) {
+    const res = await localApi('/manager-reports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res?.record ? mapManagerReportFromDb(res.record) : null;
+  }
+  if (!isSupabaseConfigured || !supabase) return null;
+  const data = await supabaseRpc('nara_submit_manager_report', {
+    p_token: getSessionToken(),
+    p_payload: payload,
+  });
+  emitRealtimeSignal('report');
+  return data ? mapManagerReportFromDb(data) : null;
+}
+
+export async function dbMarkManagerReportRead(id) {
+  if (isLocalDbEnabled) {
+    const res = await localApi(`/manager-reports/${encodeURIComponent(id)}/read`, {
+      method: 'PATCH',
+      body: JSON.stringify({}),
+    });
+    return res?.record ? mapManagerReportFromDb(res.record) : null;
+  }
+  if (!isSupabaseConfigured || !supabase) return null;
+  const data = await supabaseRpc('nara_mark_manager_report_read', {
+    p_token: getSessionToken(),
+    p_id: id,
+  });
+  emitRealtimeSignal('report');
+  return data ? mapManagerReportFromDb(data) : null;
 }
 
 export async function dbInsertKasbon(req) {
@@ -701,8 +879,12 @@ export async function dbUpsertPayslip(slip) {
     employee_name: slip.employeeName,
     employee_position: slip.employeePosition || 'Barista',
     month_key: slip.monthKey,
+    required_work_days: Number(slip.requiredWorkDays || 0),
+    off_days_count: Number(slip.offDaysCount || 0),
     present_days: slip.presentDays,
+    paid_sick_days: Number(slip.paidSickDays || 0),
     overtime_hours: slip.overtimeHours,
+    monthly_base_salary: Number(slip.monthlyBaseSalary ?? slip.baseSalary ?? 0),
     base_salary: slip.baseSalary,
     transport_per_day: slip.transportPerDay,
     transport_total: slip.transportTotal,

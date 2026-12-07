@@ -265,8 +265,8 @@ export function printPayslipA5Landscape(slip, shopName = 'Nara Coffe') {
             <div class="info-value">${escapeHtml(slip.employeePosition || 'Barista')}</div>
           </div>
           <div class="info-row">
-            <div class="info-label">Kehadiran</div>
-            <div class="info-value">${slip.presentDays} hari</div>
+            <div class="info-label">Kehadiran${Number(slip.paidSickDays || 0) > 0 ? ' &amp; Sakit SKD' : ''}</div>
+            <div class="info-value">${slip.presentDays} hari${Number(slip.requiredWorkDays || 0) > 0 ? ` / ${slip.requiredWorkDays} wajib` : ''}${Number(slip.paidSickDays || 0) > 0 ? ` (+${slip.paidSickDays} SKD)` : ''}</div>
           </div>
           <div class="info-row">
             <div class="info-label">Lembur (Jam Penuh)</div>
@@ -284,13 +284,16 @@ export function printPayslipA5Landscape(slip, shopName = 'Nara Coffe') {
         <table>
           <tbody>
             <tr>
-              <td><div class="row-title">Gaji Pokok</div></td>
+              <td>
+                <div class="row-title">${Number(slip.requiredWorkDays || 0) > 0 ? 'Gaji Pokok Prorata' : 'Gaji Pokok'}</div>
+                ${Number(slip.requiredWorkDays || 0) > 0 ? `<div class="row-sub">${(slip.paidDays ?? (slip.presentDays + (slip.paidSickDays || 0)))}/${slip.requiredWorkDays} hari dibayar${Number(slip.paidSickDays || 0) > 0 ? ` (${slip.paidSickDays} hr SKD sah)` : ''}</div>` : ''}
+              </td>
               <td class="amount">${escapeHtml(formatRupiah(slip.baseSalary))}</td>
             </tr>
             <tr>
               <td>
                 <div class="row-title">Uang Transportasi</div>
-                <div class="row-sub">${slip.presentDays} hari x ${escapeHtml(formatRupiah(slip.transportPerDay))}</div>
+                <div class="row-sub">${slip.presentDays} hari hadir x ${escapeHtml(formatRupiah(slip.transportPerDay))}</div>
               </td>
               <td class="amount">${escapeHtml(formatRupiah(slip.transportTotal))}</td>
             </tr>
