@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   calculateDurationMinutes,
   exportRecapCSV,
@@ -22,22 +22,30 @@ import {
 import { shiftDateKey } from '../utils/analytics';
 import {
   EmployeeHistory,
-  EmployeeHome,
   EmployeeLeave,
   EmployeePayslips,
 } from './EmployeeViews';
 import ManualAttendanceModal from './ManualAttendanceModal';
 import {
   IconAlert,
+  IconCamera,
   IconCheck,
+  IconClock,
   IconClose,
   IconDownload,
   IconEdit,
+  IconHistory,
+  IconLeave,
+  IconPin,
+  IconRecap,
+  IconTeam,
   IconTrash,
+  IconWallet,
 } from './Icons';
 
 export function ManagerPersonalTab({
   user,
+  users = [],
   shopConfig,
   todayRecord,
   records,
@@ -45,81 +53,213 @@ export function ManagerPersonalTab({
   kasbonRequests,
   overtimeRequests = [],
   payslips,
-  offDayOverrides,
+  offDayOverrides = [],
+  homeResetSignal = 0,
   onOpenAttendance,
   onSubmitLeave,
   onUploadLeaveSkd,
   onSubmitKasbon,
+  onUpdateSchedule,
+  onUpsertOffDayOverride,
+  onDeleteOffDayOverride,
+  onUpdateLeaveStatus,
+  onSubmitOvertimeBatch,
+  onNavigateTab,
 }) {
-  const [subTab, setSubTab] = useState('absen'); // 'absen' | 'history' | 'payslip' | 'leave'
+  const [subPage, setSubPage] = useState('home'); // 'home' | 'schedule' | 'spl' | 'history' | 'payslip' | 'leave'
+  const [now, setNow] = useState(() => new Date());
 
-  return (
-    <div className="space-y-4">
-      <div className={subTab === 'absen' ? 'px-4 pt-3' : ''}>
-        <div
-          role="group"
-          aria-label="Menu pribadi Manager Operasional"
-          className="grid grid-cols-4 gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1"
-        >
-          {[
-            { id: 'absen', label: 'Absen' },
-            { id: 'history', label: 'Riwayat' },
-            { id: 'payslip', label: 'Gaji' },
-            { id: 'leave', label: 'Ajukan' },
-          ].map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={subTab === item.id}
-              onClick={() => setSubTab(item.id)}
-              className={`press-feedback min-h-11 rounded-xl px-2 py-2 text-xs font-bold ${
-                subTab === item.id
-                  ? 'bg-[var(--brand-green)] text-white shadow-sm'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (homeResetSignal > 0) {
+      setSubPage('home');
+    }
+  }, [homeResetSignal]);
+
+  const liveClock = now.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+
+  const todayKey = getTodayKey(now);
+  const isInactive = user.isActive === false;
+  const hasClockedIn = Boolean(todayRecord?.clockInAt);
+  const hasClockedOut = Boolean(todayRecord?.clockOutAt);
+  const durationMin = hasClockedOut
+    ? calculateDurationMinutes(todayRecord.clockInAt, todayRecord.clockOutAt)
+    : hasClockedIn
+    ? calculateDurationMinutes(todayRecord.clockInAt, now.toISOString())
+    : null;
+
+  const staffList = users.filter((u) => u.role === 'employee' && u.isActive !== false);
+  const todayRecords = records.filter((r) => r.dateKey === todayKey);
+  const teamPresentCount = staffList.filter((emp) =>
+    todayRecords.some((r) => r.userId === emp.id)
+  ).length;
+  const teamOffCount = staffList.filter((emp) =>
+    isDateOffForEmployee(emp, todayKey, offDayOverrides)
+  ).length;
+
+  const employeeIdSet = new Set(users.filter((u) => u.role === 'employee').map((u) => u.id));
+  const pendingTeamLeaves = leaveRequests.filter(
+    (l) =>
+      employeeIdSet.has(l.userId) &&
+      l.userId !== user.id &&
+      (l.status === 'Menunggu' || (l.type === 'Sakit' && l.skdStatus === 'pending'))
+  ).length;
+  const pendingSplCount = overtimeRequests.filter((o) => o.status === 'Menunggu').length;
+
+  const SUB_PAGE_META = {
+    schedule: {
+      title: 'Jadwal & Libur',
+      subtitle: 'Jam shift, libur rutin 1 hari/minggu, & geser tanggal',
+    },
+    spl: {
+      title: 'SPL Lembur',
+      subtitle: 'Ajukan lembur tim ke Owner (keranjang per karyawan)',
+    },
+    history: {
+      title: 'Riwayat Saya',
+      subtitle: 'Catatan kehadiran & SPL pribadi Anda',
+    },
+    payslip: {
+      title: 'Slip Gaji Saya',
+      subtitle: 'Slip gaji bulanan yang diterbitkan Owner',
+    },
+    leave: {
+      title: 'Ajukan Pribadi',
+      subtitle: 'Pengajuan izin, sakit, & kasbon Anda ke Owner',
+    },
+  };
+
+  const launcherTiles = [
+    {
+      id: 'team',
+      label: 'Absen Tim',
+      Icon: IconTeam,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: 0,
+      onClick: () => onNavigateTab?.('team'),
+    },
+    {
+      id: 'schedule',
+      label: 'Jadwal',
+      Icon: IconHistory,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: 0,
+      onClick: () => setSubPage('schedule'),
+    },
+    {
+      id: 'leaves',
+      label: 'Izin & SKD',
+      Icon: IconLeave,
+      tone: 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]',
+      badge: pendingTeamLeaves,
+      onClick: () => onNavigateTab?.('leaves'),
+    },
+    {
+      id: 'spl',
+      label: 'SPL Lembur',
+      Icon: IconClock,
+      tone: 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]',
+      badge: pendingSplCount,
+      onClick: () => setSubPage('spl'),
+    },
+    {
+      id: 'report',
+      label: 'Laporan',
+      Icon: IconRecap,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: 0,
+      onClick: () => onNavigateTab?.('report'),
+    },
+    {
+      id: 'history',
+      label: 'Riwayat',
+      Icon: IconHistory,
+      tone: 'bg-[var(--surface-tint)] text-[var(--ink-primary)]',
+      badge: 0,
+      onClick: () => setSubPage('history'),
+    },
+    {
+      id: 'payslip',
+      label: 'Slip Gaji',
+      Icon: IconWallet,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: 0,
+      onClick: () => setSubPage('payslip'),
+    },
+    {
+      id: 'leave',
+      label: 'Ajukan',
+      Icon: IconLeave,
+      tone: 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]',
+      badge: 0,
+      onClick: () => setSubPage('leave'),
+    },
+  ];
+
+  if (subPage !== 'home') {
+    return (
+      <div className="px-4 pt-4 space-y-4">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setSubPage('home')}
+            aria-label="Kembali ke Beranda"
+            className="press-feedback flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-base font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+          >
+            &lt;
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-display text-xl font-bold leading-tight text-[var(--ink-primary)] truncate">
+              {SUB_PAGE_META[subPage]?.title || 'Detail'}
+            </h1>
+            <p className="text-xs text-[var(--ink-secondary)] truncate">
+              {SUB_PAGE_META[subPage]?.subtitle || ''}
+            </p>
+          </div>
         </div>
-      </div>
 
-      {subTab === 'absen' && (
-        <EmployeeHome
-          user={user}
-          shopConfig={shopConfig}
-          todayRecord={todayRecord}
-          records={records}
-          offDayOverrides={offDayOverrides}
-          onOpenAttendance={onOpenAttendance}
-          onNavigateTab={(tab) => {
-            if (tab === 'payslip' || tab === 'leave' || tab === 'history') {
-              setSubTab(tab);
-            }
-          }}
-        />
-      )}
-      {subTab === 'history' && (
-        <div className="px-4">
+        {subPage === 'schedule' && (
+          <ManagerScheduleTab
+            users={users}
+            offDayOverrides={offDayOverrides}
+            onUpdateSchedule={onUpdateSchedule}
+            onUpsertOffDayOverride={onUpsertOffDayOverride}
+            onDeleteOffDayOverride={onDeleteOffDayOverride}
+          />
+        )}
+        {subPage === 'spl' && (
+          <ManagerSplTab
+            currentUser={user}
+            users={users}
+            overtimeRequests={overtimeRequests}
+            onSubmitOvertimeBatch={onSubmitOvertimeBatch}
+          />
+        )}
+        {subPage === 'history' && (
           <EmployeeHistory
             user={user}
             records={records}
             overtimeRequests={overtimeRequests}
-            onGoToClockIn={() => setSubTab('absen')}
+            onGoToClockIn={() => setSubPage('home')}
           />
-        </div>
-      )}
-      {subTab === 'payslip' && (
-        <div className="px-4">
+        )}
+        {subPage === 'payslip' && (
           <EmployeePayslips
             user={user}
             payslips={payslips}
             shopName={shopConfig.shopName}
           />
-        </div>
-      )}
-      {subTab === 'leave' && (
-        <div className="px-4">
+        )}
+        {subPage === 'leave' && (
           <EmployeeLeave
             user={user}
             leaveRequests={leaveRequests}
@@ -128,8 +268,235 @@ export function ManagerPersonalTab({
             onUploadLeaveSkd={onUploadLeaveSkd}
             onSubmitKasbon={onSubmitKasbon}
           />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Branded Curved Hero Banner (persis sama dengan tampilan Karyawan biasa) */}
+      <div className="hero-header-green rounded-b-[28px] px-4 pt-2 pb-18 text-white">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#D7F5DF]">
+              {formatLongDateID(now)}
+            </p>
+            <h1 className="font-display text-2xl font-semibold tracking-tight mt-0.5 truncate">
+              Halo, {user.name}
+            </h1>
+          </div>
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <span className="rounded-xl bg-white/15 border border-white/25 px-3 py-1.5 text-xs font-semibold text-white tabular-nums">
+              Shift {user.shiftStart} - {user.shiftEnd}
+            </span>
+            <span className="rounded-lg bg-[#094A16]/70 px-2.5 py-0.5 text-[11px] font-semibold text-[#D7F5DF]">
+              Off rutin: {getDayOfWeekLabel(user.offDayOfWeek)}
+            </span>
+          </div>
         </div>
-      )}
+
+        <p className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#094A16]/70 px-2.5 py-1 text-xs text-[#D7F5DF]">
+          <IconPin className="w-3.5 h-3.5 shrink-0" />
+          {typeof shopConfig.lat === 'number'
+            ? `Area ${shopConfig.shopName} (radius maks. ${shopConfig.radiusMeters} m)`
+            : `Titik GPS ${shopConfig.shopName} siap diatur saat absen`}
+        </p>
+      </div>
+
+      {/* Konten Utama: Kartu Absen (persis Karyawan) -> Grid 4x2 -> Ringkasan Tim */}
+      <div className="px-4 -mt-14 space-y-4">
+        {/* Kartu Utama Absensi (Floating Card identik dengan Karyawan) */}
+        <section
+          aria-label="Absensi pribadi hari ini"
+          className="card-elevated rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 space-y-5"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-medium text-[var(--ink-secondary)]">
+                Jam Kerja Live
+              </p>
+              <p className="font-display text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums mt-0.5">
+                {liveClock}
+              </p>
+            </div>
+            <div className="text-right">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold ${
+                  hasClockedOut
+                    ? 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                    : hasClockedIn
+                    ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                    : 'bg-[var(--surface-tint)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {hasClockedOut
+                  ? 'Shift Selesai'
+                  : hasClockedIn
+                  ? 'Sedang Shift'
+                  : 'Belum Masuk'}
+              </span>
+              {durationMin !== null && (
+                <p className="text-xs font-semibold text-[var(--ink-secondary)] tabular-nums mt-1">
+                  Durasi: {formatDuration(durationMin)}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {isInactive && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs text-[var(--danger)]"
+            >
+              <IconAlert className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Akun Anda berstatus nonaktif oleh Owner. Akses absen ditutup, namun riwayat dan slip gaji lama tetap dapat dilihat.
+              </span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => onOpenAttendance('in')}
+              disabled={isInactive || hasClockedIn}
+              className="press-feedback flex flex-col items-start justify-between gap-3 rounded-2xl bg-[var(--brand-green)] p-4 text-left text-white hover:bg-[var(--brand-green-dark)] disabled:opacity-45 min-h-[108px]"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15">
+                <IconCamera className="w-5 h-5" />
+              </span>
+              <div>
+                <p className="text-sm font-bold leading-tight">Absen Masuk</p>
+                <p className="text-[11px] text-[#D7F5DF] mt-0.5 tabular-nums">
+                  {isInactive
+                    ? 'Akun nonaktif'
+                    : hasClockedIn
+                    ? `Tercatat ${formatTimeID(todayRecord.clockInAt)}`
+                    : 'Selfie + Cek GPS'}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenAttendance('out')}
+              disabled={isInactive || !hasClockedIn || hasClockedOut}
+              className="press-feedback flex flex-col items-start justify-between gap-3 rounded-2xl bg-[var(--accent-coffee)] p-4 text-left text-white hover:bg-[var(--accent-coffee-dark)] disabled:opacity-40 min-h-[108px]"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15">
+                <IconClock className="w-5 h-5" />
+              </span>
+              <div>
+                <p className="text-sm font-bold leading-tight">Absen Pulang</p>
+                <p className="text-[11px] text-[#F5ECE4] mt-0.5 tabular-nums">
+                  {hasClockedOut
+                    ? `Tercatat ${formatTimeID(todayRecord.clockOutAt)}`
+                    : hasClockedIn
+                    ? 'Selesaikan shift'
+                    : 'Masuk dulu'}
+                </p>
+              </div>
+            </button>
+          </div>
+
+          <div className="ticket-divider pt-3.5 grid grid-cols-2 gap-3 text-xs">
+            <div className="flex items-center justify-between rounded-xl bg-[var(--bg-cream)] px-3 py-2.5">
+              <span className="text-[var(--ink-secondary)]">Masuk</span>
+              <span className="font-bold text-[var(--ink-primary)] tabular-nums">
+                {formatTimeID(todayRecord?.clockInAt)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between rounded-xl bg-[var(--bg-cream)] px-3 py-2.5">
+              <span className="text-[var(--ink-secondary)]">Pulang</span>
+              <span className="font-bold text-[var(--ink-primary)] tabular-nums">
+                {formatTimeID(todayRecord?.clockOutAt)}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Grid 4x2 Ikon Bulat Mungil (Menu Operasional & Pribadi) */}
+        <section
+          aria-label="Menu utama Manager Operasional"
+          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] px-3 py-4"
+        >
+          <div className="grid grid-cols-4 gap-x-1.5 gap-y-4">
+            {launcherTiles.map((tile) => {
+              const TileIcon = tile.Icon;
+              return (
+                <button
+                  key={tile.id}
+                  type="button"
+                  onClick={tile.onClick}
+                  className="press-feedback group flex flex-col items-center justify-start gap-1.5 rounded-xl py-1 px-0.5 min-h-[76px] text-center hover:bg-[var(--bg-cream)]/60"
+                >
+                  <span className="relative inline-flex h-12 w-12 shrink-0 items-center justify-center">
+                    <span
+                      className={`flex h-12 w-12 items-center justify-center rounded-full ${tile.tone}`}
+                    >
+                      <TileIcon className="w-5 h-5" />
+                    </span>
+                    {tile.badge > 0 && (
+                      <span
+                        aria-label={`${tile.badge} menunggu`}
+                        className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-[var(--danger)] text-[10px] font-bold text-white tabular-nums ring-2 ring-[var(--surface-white)]"
+                      >
+                        {tile.badge > 99 ? '99+' : tile.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[11px] font-semibold leading-tight text-[var(--ink-primary)] line-clamp-2">
+                    {tile.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Ringkasan Tim Hari Ini */}
+        <section
+          aria-label="Ringkasan tim hari ini"
+          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3.5 space-y-2.5"
+        >
+          <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+            Ringkasan Tim Hari Ini
+          </h2>
+          <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('team')}
+              className="press-feedback rounded-xl bg-[var(--brand-green-soft)] p-2.5 min-h-[64px]"
+            >
+              <p className="text-[11px] font-medium text-[var(--brand-green)]">Hadir Tim</p>
+              <p className="text-base font-bold text-[var(--brand-green)] mt-0.5">
+                {teamPresentCount}/{staffList.length}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubPage('schedule')}
+              className="press-feedback rounded-xl bg-[var(--bg-cream)] p-2.5 min-h-[64px]"
+            >
+              <p className="text-[11px] font-medium text-[var(--ink-secondary)]">Jadwal Off</p>
+              <p className="text-base font-bold text-[var(--ink-primary)] mt-0.5">
+                {teamOffCount}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.('leaves')}
+              className="press-feedback rounded-xl bg-[var(--accent-coffee-soft)] p-2.5 min-h-[64px]"
+            >
+              <p className="text-[11px] font-medium text-[var(--accent-coffee)]">Izin Pending</p>
+              <p className="text-base font-bold text-[var(--accent-coffee)] mt-0.5">
+                {pendingTeamLeaves}
+              </p>
+            </button>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
@@ -705,19 +1072,12 @@ export function ManagerScheduleTab({
   );
 }
 
-export function ManagerLeavesTab({
+export function ManagerSplTab({
   currentUser,
   users,
-  leaveRequests,
   overtimeRequests = [],
-  onUpdateLeaveStatus,
   onSubmitOvertimeBatch,
 }) {
-  const [sectionTab, setSectionTab] = useState('leave'); // 'leave' | 'spl'
-  const [filter, setFilter] = useState('pending'); // 'pending' | 'all'
-  const [skdPreview, setSkdPreview] = useState(null);
-
-  // State form SPL Lembur (pola dropdown + keranjang daftar)
   const eligibleSplStaff = users.filter(
     (u) => (u.role === 'employee' || u.id === currentUser.id) && u.isActive !== false
   );
@@ -802,6 +1162,298 @@ export function ManagerLeavesTab({
     }
   };
 
+  const sortedSplList = [...overtimeRequests].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+
+  return (
+    <div className="space-y-4">
+      <p className="rounded-xl bg-[var(--bg-cream)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)] leading-relaxed">
+        Tanpa SPL yang disetujui Owner, lembur tidak dihitung di slip gaji. Anda bisa menambah beberapa karyawan dengan jam lembur berbeda dalam 1 pengajuan.
+      </p>
+
+      <form
+        onSubmit={handleSubmitSplForm}
+        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-4"
+        noValidate
+      >
+        {/* Baris Tambah Karyawan ke Keranjang SPL */}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 space-y-3">
+          <p className="text-xs font-bold text-[var(--ink-primary)]">
+            1. Tambah Karyawan & Jam Lembur
+          </p>
+          <div className="grid grid-cols-[1fr_84px] gap-2">
+            <div className="space-y-1">
+              <label htmlFor="spl-pick-emp" className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                Nama Karyawan
+              </label>
+              <select
+                id="spl-pick-emp"
+                value={activePickUserId}
+                disabled={availableSplStaff.length === 0}
+                onChange={(e) => setSplPickUserId(e.target.value)}
+                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-55"
+              >
+                {availableSplStaff.length === 0 ? (
+                  <option value="">Semua sudah ditambahkan</option>
+                ) : (
+                  availableSplStaff.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name}
+                      {emp.id === currentUser.id ? ' (Saya)' : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="spl-pick-hours" className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                Jam
+              </label>
+              <input
+                id="spl-pick-hours"
+                type="number"
+                min="1"
+                max="12"
+                value={splPickHours}
+                onChange={(e) => setSplPickHours(e.target.value)}
+                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-sm font-bold text-center tabular-nums text-[var(--ink-primary)]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5">
+            {[1, 2, 3, 4].map((h) => (
+              <button
+                key={h}
+                type="button"
+                onClick={() => setSplPickHours(String(h))}
+                className={`press-feedback min-h-11 rounded-xl text-xs font-bold tabular-nums ${
+                  Number(splPickHours) === h
+                    ? 'bg-[var(--accent-coffee)] text-white'
+                    : 'border border-[var(--border-subtle)] bg-[var(--surface-white)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {h} jam
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={availableSplStaff.length === 0}
+            onClick={handleAddToSplCart}
+            className="press-feedback w-full min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)] disabled:opacity-45"
+          >
+            + Tambah ke Daftar SPL
+          </button>
+        </div>
+
+        {/* Keranjang / Daftar Karyawan dalam SPL ini */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-[var(--ink-primary)]">
+              2. Daftar SPL ({splCart.length} orang | {totalSplCartHours} jam)
+            </p>
+            {splCart.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSplCart([])}
+                className="text-[11px] font-bold text-[var(--danger)] hover:underline"
+              >
+                Kosongkan
+              </button>
+            )}
+          </div>
+
+          {splCart.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[var(--border-control)] bg-[var(--bg-cream)]/60 px-3 py-3 text-center text-xs text-[var(--ink-secondary)]">
+              Belum ada karyawan di daftar SPL. Pilih nama dan jam di atas lalu ketuk Tambah ke Daftar SPL.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {splCart.map((item) => {
+                const emp = eligibleSplStaff.find((u) => u.id === item.userId);
+                return (
+                  <li
+                    key={item.userId}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[var(--ink-primary)] truncate">
+                        {emp?.name || item.userId}
+                        {item.userId === currentUser.id ? ' (Saya)' : ''}
+                      </p>
+                      <p className="text-[11px] text-[var(--ink-secondary)]">
+                        {emp?.position || 'Barista'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustCartHours(item.userId, -1)}
+                        aria-label={`Kurangi jam lembur ${emp?.name || ''}`}
+                        className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)]"
+                      >
+                        -
+                      </button>
+                      <span className="min-w-[44px] text-center text-xs font-bold text-[var(--ink-primary)] tabular-nums">
+                        {item.hours} jam
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustCartHours(item.userId, 1)}
+                        aria-label={`Tambah jam lembur ${emp?.name || ''}`}
+                        className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)]"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFromSplCart(item.userId)}
+                        aria-label={`Hapus ${emp?.name || ''} dari daftar SPL`}
+                        className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] text-[var(--danger)]"
+                      >
+                        <IconTrash className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* Tanggal & Alasan SPL */}
+        <div className="ticket-divider pt-3 space-y-3">
+          <div className="space-y-1">
+            <label htmlFor="spl-date" className="block text-xs font-semibold text-[var(--ink-primary)]">
+              Tanggal Lembur
+            </label>
+            <input
+              id="spl-date"
+              type="date"
+              value={splDateKey}
+              onChange={(e) => setSplDateKey(e.target.value)}
+              className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="spl-reason" className="block text-xs font-semibold text-[var(--ink-primary)]">
+              Alasan / Tugas Lembur
+            </label>
+            <textarea
+              id="spl-reason"
+              rows="3"
+              value={splReason}
+              onChange={(e) => setSplReason(e.target.value)}
+              placeholder="Contoh: Persiapan stok bahan & deep cleaning menjelang event weekend"
+              className="w-full rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] p-3 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+        </div>
+
+        {splError && (
+          <p role="alert" className="rounded-xl bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs font-semibold text-[var(--danger)]">
+            {splError}
+          </p>
+        )}
+        {splSuccess && (
+          <p role="status" className="rounded-xl bg-[var(--brand-green-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--brand-green)]">
+            {splSuccess}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={splSubmitting || splCart.length === 0}
+          className="press-feedback w-full min-h-12 rounded-xl bg-[var(--accent-coffee)] px-4 py-3 text-sm font-bold text-white hover:bg-[var(--accent-coffee-dark)] disabled:opacity-45"
+        >
+          {splSubmitting
+            ? 'Mengirim SPL...'
+            : splCart.length > 0
+            ? `Kirim SPL ke Owner (${splCart.length} orang, ${totalSplCartHours} jam)`
+            : 'Kirim SPL ke Owner'}
+        </button>
+      </form>
+
+      {/* Riwayat Pengajuan SPL */}
+      <section className="space-y-2.5">
+        <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+          Riwayat Pengajuan SPL ({sortedSplList.length})
+        </h2>
+        {sortedSplList.length === 0 ? (
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center">
+            <p className="text-xs text-[var(--ink-secondary)]">
+              Belum ada pengajuan SPL lembur.
+            </p>
+          </div>
+        ) : (
+          <ul className="space-y-2.5">
+            {sortedSplList.map((spl) => {
+              const emp = users.find((u) => u.id === spl.userId);
+              const isRevised =
+                spl.status === 'Disetujui' &&
+                spl.approvedHours !== null &&
+                spl.approvedHours !== undefined &&
+                spl.approvedHours !== spl.requestedHours;
+              const finalHours =
+                spl.status === 'Disetujui'
+                  ? spl.approvedHours ?? spl.requestedHours
+                  : spl.requestedHours;
+              return (
+                <li
+                  key={spl.id}
+                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[var(--ink-primary)]">
+                        {emp?.name || 'Karyawan'} | {finalHours} jam
+                      </p>
+                      <p className="text-xs text-[var(--ink-secondary)]">
+                        {formatDateID(spl.dateKey)}
+                        {isRevised ? ` (Diajukan ${spl.requestedHours} jam, direvisi Owner)` : ''}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-lg px-2 py-0.5 text-xs font-semibold shrink-0 ${
+                        spl.status === 'Disetujui'
+                          ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                          : spl.status === 'Ditolak'
+                          ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                          : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                      }`}
+                    >
+                      {spl.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--ink-secondary)]">{spl.reason}</p>
+                  {spl.ownerNote && (
+                    <p className="rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs text-[var(--ink-primary)]">
+                      <strong className="font-semibold">Catatan Owner:</strong> {spl.ownerNote}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export function ManagerLeavesTab({
+  currentUser,
+  users,
+  leaveRequests,
+  onUpdateLeaveStatus,
+}) {
+  const [filter, setFilter] = useState('pending'); // 'pending' | 'all'
+  const [skdPreview, setSkdPreview] = useState(null);
+
   const employeeIds = new Set(
     users.filter((u) => u.role === 'employee').map((u) => u.id)
   );
@@ -820,356 +1472,43 @@ export function ManagerLeavesTab({
     (l) => l.status === 'Menunggu' || (l.type === 'Sakit' && l.skdStatus === 'pending')
   ).length;
 
-  const sortedSplList = [...overtimeRequests].sort((a, b) =>
-    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-  );
-  const pendingSplCount = sortedSplList.filter((o) => o.status === 'Menunggu').length;
-
   return (
     <div className="space-y-4">
       <div>
         <h1 className="font-display text-2xl font-semibold text-[var(--ink-primary)]">
-          {sectionTab === 'leave' ? 'Persetujuan Izin & SKD' : 'Pengajuan SPL Lembur'}
+          Persetujuan Izin & SKD
         </h1>
         <p className="text-xs text-[var(--ink-secondary)]">
-          {sectionTab === 'leave'
-            ? 'Proses pengajuan izin, sakit (verifikasi SKD), dan tukar shift karyawan.'
-            : 'Ajukan Surat Perintah Lembur (SPL) ke Owner. Tanpa SPL disetujui, lembur tidak dihitung di gaji.'}
+          Proses pengajuan izin, sakit (verifikasi SKD), dan tukar shift karyawan.
         </p>
       </div>
 
-      {/* Switcher Izin & SKD vs SPL Lembur */}
-      <div
-        role="group"
-        aria-label="Pilih sub menu Izin atau SPL Lembur"
-        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
-      >
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5">
         <button
           type="button"
-          aria-pressed={sectionTab === 'leave'}
-          onClick={() => setSectionTab('leave')}
+          aria-pressed={filter === 'pending'}
+          onClick={() => setFilter('pending')}
           className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
-            sectionTab === 'leave'
-              ? 'bg-[var(--brand-green)] text-white shadow-sm'
-              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-          }`}
-        >
-          Izin & SKD ({pendingCount})
-        </button>
-        <button
-          type="button"
-          aria-pressed={sectionTab === 'spl'}
-          onClick={() => setSectionTab('spl')}
-          className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
-            sectionTab === 'spl'
+            filter === 'pending'
               ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
               : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
           }`}
         >
-          SPL Lembur ({pendingSplCount})
+          Perlu Tindakan ({pendingCount})
+        </button>
+        <button
+          type="button"
+          aria-pressed={filter === 'all'}
+          onClick={() => setFilter('all')}
+          className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+            filter === 'all'
+              ? 'bg-[var(--ink-primary)] text-white shadow-sm'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+          }`}
+        >
+          Semua ({teamLeaves.length})
         </button>
       </div>
-
-      {sectionTab === 'spl' ? (
-        <div className="space-y-4">
-          <form
-            onSubmit={handleSubmitSplForm}
-            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-4"
-            noValidate
-          >
-            {/* Baris Tambah Karyawan ke Keranjang SPL */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 space-y-3">
-              <p className="text-xs font-bold text-[var(--ink-primary)]">
-                1. Tambah Karyawan & Jam Lembur
-              </p>
-              <div className="grid grid-cols-[1fr_84px] gap-2">
-                <div className="space-y-1">
-                  <label htmlFor="spl-pick-emp" className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
-                    Nama Karyawan
-                  </label>
-                  <select
-                    id="spl-pick-emp"
-                    value={activePickUserId}
-                    disabled={availableSplStaff.length === 0}
-                    onChange={(e) => setSplPickUserId(e.target.value)}
-                    className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-55"
-                  >
-                    {availableSplStaff.length === 0 ? (
-                      <option value="">Semua sudah ditambahkan</option>
-                    ) : (
-                      availableSplStaff.map((emp) => (
-                        <option key={emp.id} value={emp.id}>
-                          {emp.name}
-                          {emp.id === currentUser.id ? ' (Saya)' : ''}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="spl-pick-hours" className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
-                    Jam
-                  </label>
-                  <input
-                    id="spl-pick-hours"
-                    type="number"
-                    min="1"
-                    max="12"
-                    value={splPickHours}
-                    onChange={(e) => setSplPickHours(e.target.value)}
-                    className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-sm font-bold text-center tabular-nums text-[var(--ink-primary)]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-1.5">
-                {[1, 2, 3, 4].map((h) => (
-                  <button
-                    key={h}
-                    type="button"
-                    onClick={() => setSplPickHours(String(h))}
-                    className={`press-feedback min-h-11 rounded-xl text-xs font-bold tabular-nums ${
-                      Number(splPickHours) === h
-                        ? 'bg-[var(--accent-coffee)] text-white'
-                        : 'border border-[var(--border-subtle)] bg-[var(--surface-white)] text-[var(--ink-secondary)]'
-                    }`}
-                  >
-                    {h} jam
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                disabled={availableSplStaff.length === 0}
-                onClick={handleAddToSplCart}
-                className="press-feedback w-full min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)] disabled:opacity-45"
-              >
-                + Tambah ke Daftar SPL
-              </button>
-            </div>
-
-            {/* Keranjang / Daftar Karyawan dalam SPL ini */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-[var(--ink-primary)]">
-                  2. Daftar SPL ({splCart.length} orang | {totalSplCartHours} jam)
-                </p>
-                {splCart.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSplCart([])}
-                    className="text-[11px] font-bold text-[var(--danger)] hover:underline"
-                  >
-                    Kosongkan
-                  </button>
-                )}
-              </div>
-
-              {splCart.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-[var(--border-control)] bg-[var(--bg-cream)]/60 px-3 py-3 text-center text-xs text-[var(--ink-secondary)]">
-                  Belum ada karyawan di daftar SPL. Pilih nama dan jam di atas lalu ketuk Tambah ke Daftar SPL.
-                </p>
-              ) : (
-                <ul className="space-y-2">
-                  {splCart.map((item) => {
-                    const emp = eligibleSplStaff.find((u) => u.id === item.userId);
-                    return (
-                      <li
-                        key={item.userId}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-[var(--ink-primary)] truncate">
-                            {emp?.name || item.userId}
-                            {item.userId === currentUser.id ? ' (Saya)' : ''}
-                          </p>
-                          <p className="text-[11px] text-[var(--ink-secondary)]">
-                            {emp?.position || 'Barista'}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleAdjustCartHours(item.userId, -1)}
-                            aria-label={`Kurangi jam lembur ${emp?.name || ''}`}
-                            className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)]"
-                          >
-                            -
-                          </button>
-                          <span className="min-w-[44px] text-center text-xs font-bold text-[var(--ink-primary)] tabular-nums">
-                            {item.hours} jam
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleAdjustCartHours(item.userId, 1)}
-                            aria-label={`Tambah jam lembur ${emp?.name || ''}`}
-                            className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)]"
-                          >
-                            +
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveFromSplCart(item.userId)}
-                            aria-label={`Hapus ${emp?.name || ''} dari daftar SPL`}
-                            className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] text-[var(--danger)]"
-                          >
-                            <IconTrash className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-
-            {/* Tanggal & Alasan SPL */}
-            <div className="ticket-divider pt-3 space-y-3">
-              <div className="space-y-1">
-                <label htmlFor="spl-date" className="block text-xs font-semibold text-[var(--ink-primary)]">
-                  Tanggal Lembur
-                </label>
-                <input
-                  id="spl-date"
-                  type="date"
-                  value={splDateKey}
-                  onChange={(e) => setSplDateKey(e.target.value)}
-                  className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="spl-reason" className="block text-xs font-semibold text-[var(--ink-primary)]">
-                  Alasan / Tugas Lembur
-                </label>
-                <textarea
-                  id="spl-reason"
-                  rows="3"
-                  value={splReason}
-                  onChange={(e) => setSplReason(e.target.value)}
-                  placeholder="Contoh: Persiapan stok bahan & deep cleaning menjelang event weekend"
-                  className="w-full rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] p-3 text-xs text-[var(--ink-primary)]"
-                />
-              </div>
-            </div>
-
-            {splError && (
-              <p role="alert" className="rounded-xl bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs font-semibold text-[var(--danger)]">
-                {splError}
-              </p>
-            )}
-            {splSuccess && (
-              <p role="status" className="rounded-xl bg-[var(--brand-green-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--brand-green)]">
-                {splSuccess}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={splSubmitting || splCart.length === 0}
-              className="press-feedback w-full min-h-12 rounded-xl bg-[var(--accent-coffee)] px-4 py-3 text-sm font-bold text-white hover:bg-[var(--accent-coffee-dark)] disabled:opacity-45"
-            >
-              {splSubmitting
-                ? 'Mengirim SPL...'
-                : splCart.length > 0
-                ? `Kirim SPL ke Owner (${splCart.length} orang, ${totalSplCartHours} jam)`
-                : 'Kirim SPL ke Owner'}
-            </button>
-          </form>
-
-          {/* Riwayat Pengajuan SPL */}
-          <section className="space-y-2.5">
-            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-              Riwayat Pengajuan SPL ({sortedSplList.length})
-            </h2>
-            {sortedSplList.length === 0 ? (
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center">
-                <p className="text-xs text-[var(--ink-secondary)]">
-                  Belum ada pengajuan SPL lembur.
-                </p>
-              </div>
-            ) : (
-              <ul className="space-y-2.5">
-                {sortedSplList.map((spl) => {
-                  const emp = users.find((u) => u.id === spl.userId);
-                  const isRevised =
-                    spl.status === 'Disetujui' &&
-                    spl.approvedHours !== null &&
-                    spl.approvedHours !== undefined &&
-                    spl.approvedHours !== spl.requestedHours;
-                  const finalHours =
-                    spl.status === 'Disetujui'
-                      ? spl.approvedHours ?? spl.requestedHours
-                      : spl.requestedHours;
-                  return (
-                    <li
-                      key={spl.id}
-                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-[var(--ink-primary)]">
-                            {emp?.name || 'Karyawan'} | {finalHours} jam
-                          </p>
-                          <p className="text-xs text-[var(--ink-secondary)]">
-                            {formatDateID(spl.dateKey)}
-                            {isRevised ? ` (Diajukan ${spl.requestedHours} jam, direvisi Owner)` : ''}
-                          </p>
-                        </div>
-                        <span
-                          className={`rounded-lg px-2 py-0.5 text-xs font-semibold shrink-0 ${
-                            spl.status === 'Disetujui'
-                              ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
-                              : spl.status === 'Ditolak'
-                              ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
-                              : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
-                          }`}
-                        >
-                          {spl.status}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[var(--ink-secondary)]">{spl.reason}</p>
-                      {spl.ownerNote && (
-                        <p className="rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs text-[var(--ink-primary)]">
-                          <strong className="font-semibold">Catatan Owner:</strong> {spl.ownerNote}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5">
-            <button
-              type="button"
-              aria-pressed={filter === 'pending'}
-              onClick={() => setFilter('pending')}
-              className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
-                filter === 'pending'
-                  ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-              }`}
-            >
-              Perlu Tindakan ({pendingCount})
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter === 'all'}
-              onClick={() => setFilter('all')}
-              className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
-                filter === 'all'
-                  ? 'bg-[var(--ink-primary)] text-white shadow-sm'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-              }`}
-            >
-              Semua ({teamLeaves.length})
-            </button>
-          </div>
 
       {visibleLeaves.length === 0 ? (
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-6 text-center space-y-1.5">
@@ -1360,8 +1699,6 @@ export function ManagerLeavesTab({
             />
           </div>
         </div>
-      )}
-        </>
       )}
     </div>
   );

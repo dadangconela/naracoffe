@@ -105,6 +105,7 @@ export default function App() {
   );
   const [activeTab, setActiveTab] = useState('home');
   const [ownerHomeResetSignal, setOwnerHomeResetSignal] = useState(0);
+  const [managerHomeResetSignal, setManagerHomeResetSignal] = useState(0);
   const [deepLinkTarget, setDeepLinkTarget] = useState(null); // { section, subtab, ts }
   const [attendanceMode, setAttendanceMode] = useState(null);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
@@ -1351,9 +1352,8 @@ export default function App() {
       ]
     : isManager
     ? [
-        { id: 'home', label: 'Absen', Icon: IconClock },
+        { id: 'home', label: 'Beranda', Icon: IconClock },
         { id: 'team', label: 'Tim', Icon: IconTeam },
-        { id: 'schedule', label: 'Jadwal', Icon: IconHistory },
         { id: 'leaves', label: 'Izin', Icon: IconLeave },
         { id: 'report', label: 'Laporan', Icon: IconRecap },
       ]
@@ -1364,7 +1364,7 @@ export default function App() {
         { id: 'leave', label: 'Ajukan', Icon: IconLeave },
       ];
 
-  const isBrandedHome = activeTab === 'home' && !isManager;
+  const isBrandedHome = activeTab === 'home';
 
   if (isSuperadmin) {
     return (
@@ -1534,6 +1534,7 @@ export default function App() {
         {isManager && activeTab === 'home' && (
           <ManagerPersonalTab
             user={activeUser}
+            users={state.users}
             shopConfig={state.shopConfig}
             todayRecord={todayRecord}
             records={state.records}
@@ -1542,10 +1543,17 @@ export default function App() {
             overtimeRequests={state.overtimeRequests || []}
             payslips={state.payslips}
             offDayOverrides={state.offDayOverrides || []}
+            homeResetSignal={managerHomeResetSignal}
             onOpenAttendance={(mode) => setAttendanceMode(mode)}
             onSubmitLeave={handleSubmitLeave}
             onUploadLeaveSkd={handleUploadLeaveSkd}
             onSubmitKasbon={handleSubmitKasbon}
+            onUpdateSchedule={handleUpdateEmployeeSchedule}
+            onUpsertOffDayOverride={handleUpsertOffDayOverride}
+            onDeleteOffDayOverride={handleDeleteOffDayOverride}
+            onUpdateLeaveStatus={handleUpdateLeaveStatus}
+            onSubmitOvertimeBatch={handleSubmitOvertimeBatch}
+            onNavigateTab={(tab) => setActiveTab(tab)}
           />
         )}
         {isManager && activeTab === 'team' && (
@@ -1673,6 +1681,9 @@ export default function App() {
                 onClick={() => {
                   if (isOwner && id === 'home') {
                     setOwnerHomeResetSignal((c) => c + 1);
+                  }
+                  if (isManager && id === 'home') {
+                    setManagerHomeResetSignal((c) => c + 1);
                   }
                   setActiveTab(id);
                 }}

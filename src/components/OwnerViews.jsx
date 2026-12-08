@@ -257,7 +257,7 @@ export function OwnerToday({
       label: 'Izin & SKD',
       Icon: IconLeave,
       tone: 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]',
-      badge: pendingLeaves.length,
+      badge: managerPendingLeaves.length,
       onClick: () => setSubPage('leaves'),
     },
     {
@@ -284,14 +284,6 @@ export function OwnerToday({
       badge: 0,
       onClick: () => onNavigateTab('payroll'),
     },
-    {
-      id: 'settings',
-      label: 'Pengaturan',
-      Icon: IconSettings,
-      tone: 'bg-[var(--surface-tint)] text-[var(--ink-primary)]',
-      badge: 0,
-      onClick: () => onNavigateTab('settings'),
-    },
   ];
 
   const recentSpls = [...overtimeRequests].sort((a, b) =>
@@ -308,102 +300,41 @@ export function OwnerToday({
     <div className="space-y-4">
       {subPage === 'home' ? (
         <>
-          {/* Branded Curved Header untuk Beranda Owner */}
-          <div className="hero-header-coffee rounded-b-[28px] px-4 pt-2 pb-16 text-white">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-medium text-[#F5ECE4]">
+          {/* Header Ringkas Beranda Owner */}
+          <div className="hero-header-coffee rounded-b-[24px] px-4 pt-2 pb-12 text-white">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-[#F5ECE4]">
                   {formatLongDateID(new Date())}
                 </p>
-                <h1 className="font-display text-2xl font-semibold tracking-tight mt-0.5">
-                  Beranda Owner
+                <h1 className="font-display text-xl font-bold tracking-tight mt-0.5 truncate">
+                  Halo, Owner
                 </h1>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigateTab('settings')}
-                className="press-feedback inline-flex items-center gap-1.5 rounded-xl bg-white/15 border border-white/25 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25 min-h-11 shrink-0"
+                className="press-feedback inline-flex items-center gap-1.5 rounded-xl bg-white/15 border border-white/25 px-3 py-2 text-xs font-semibold text-white hover:bg-white/25 min-h-11 shrink-0"
               >
                 <IconSettings className="w-3.5 h-3.5" />
                 Atur GPS
               </button>
             </div>
-            <p className="mt-2.5 text-xs text-[#F5ECE4]">
+            <p className="mt-1.5 text-[11px] text-[#F5ECE4] truncate">
               {typeof shopConfig.lat === 'number'
                 ? `GPS kedai terkunci (radius ${shopConfig.radiusMeters} m)`
                 : 'Titik GPS kedai belum dikunci. Atur di menu Pengaturan.'}
             </p>
           </div>
 
-          {/* Floating Summary Card + Grid 3x3 bergaya Gojek */}
-          <div className="px-4 -mt-12 space-y-4">
-            <section
-              aria-label="Ringkasan kedai hari ini"
-              className="card-elevated grid grid-cols-3 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 text-center"
-            >
-              <button
-                type="button"
-                onClick={() => setSubPage('attendance')}
-                className="press-feedback rounded-xl bg-[var(--brand-green-soft)] p-2.5 min-h-[68px]"
-              >
-                <p className="text-[11px] font-medium text-[var(--brand-green)]">
-                  Hadir
-                </p>
-                <p className="text-base font-bold text-[var(--brand-green)] tabular-nums mt-0.5">
-                  {presentCount}/{activeEmployees.length}
-                </p>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setSubPage(
-                    pendingOvertimes.length > 0
-                      ? 'spl'
-                      : pendingKasbons.length > 0
-                      ? 'kasbon'
-                      : unreadReports.length > 0
-                      ? 'reports'
-                      : 'leaves'
-                  )
-                }
-                className="press-feedback rounded-xl bg-[var(--accent-coffee-soft)] p-2.5 min-h-[68px]"
-              >
-                <p className="text-[11px] font-medium text-[var(--accent-coffee)]">
-                  Perlu Tinjau
-                </p>
-                <p className="text-base font-bold text-[var(--accent-coffee)] tabular-nums mt-0.5">
-                  {totalReviewCount}
-                </p>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('payroll')}
-                className="press-feedback rounded-xl bg-[var(--bg-cream)] p-2.5 min-h-[68px]"
-              >
-                <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                  Est. Gaji
-                </p>
-                <p className="text-sm font-bold text-[var(--ink-primary)] tabular-nums mt-1 truncate">
-                  {formatCompactRp(payrollBurn.totalNet)}
-                </p>
-              </button>
-            </section>
-
-            {/* Grid Menu 3x3 (9 Kotak Menu) */}
+          {/* Grid 4x2 Ikon Bulat Mungil (Gaya Mobile JKN) + Kartu Ringkasan di Bawah */}
+          <div className="px-4 -mt-8 space-y-4">
+            {/* Grid Menu 4x2 (8 Ikon Bulat 48px Tanpa Kotak Border) */}
             <section
               aria-label="Menu utama Owner"
-              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3"
+              className="card-elevated rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] px-3 py-4"
             >
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-                  Menu Utama
-                </h2>
-                <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                  Ketuk menu untuk membuka
-                </span>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-4 gap-x-1.5 gap-y-4">
                 {launcherTiles.map((tile) => {
                   const TileIcon = tile.Icon;
                   return (
@@ -411,27 +342,92 @@ export function OwnerToday({
                       key={tile.id}
                       type="button"
                       onClick={tile.onClick}
-                      className="press-feedback relative flex flex-col items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]/60 px-2 py-3 min-h-[96px] text-center hover:bg-[var(--surface-tint)]/70"
+                      className="press-feedback group flex flex-col items-center justify-start gap-1.5 rounded-xl py-1 px-0.5 min-h-[76px] text-center hover:bg-[var(--bg-cream)]/60"
                     >
-                      {tile.badge > 0 && (
+                      <span className="relative inline-flex h-12 w-12 shrink-0 items-center justify-center">
                         <span
-                          aria-label={`${tile.badge} menunggu`}
-                          className="absolute top-2 right-2 min-w-5 h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-[var(--danger)] text-[10px] font-bold text-white tabular-nums shadow-sm"
+                          className={`flex h-12 w-12 items-center justify-center rounded-full ${tile.tone}`}
                         >
-                          {tile.badge > 99 ? '99+' : tile.badge}
+                          <TileIcon className="w-5 h-5" />
                         </span>
-                      )}
-                      <span
-                        className={`flex h-11 w-11 items-center justify-center rounded-2xl ${tile.tone}`}
-                      >
-                        <TileIcon className="w-5 h-5" />
+                        {tile.badge > 0 && (
+                          <span
+                            aria-label={`${tile.badge} menunggu`}
+                            className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-[var(--danger)] text-[10px] font-bold text-white tabular-nums ring-2 ring-[var(--surface-white)]"
+                          >
+                            {tile.badge > 99 ? '99+' : tile.badge}
+                          </span>
+                        )}
                       </span>
-                      <span className="text-xs font-bold leading-tight text-[var(--ink-primary)]">
+                      <span className="text-[11px] font-semibold leading-tight text-[var(--ink-primary)] line-clamp-2">
                         {tile.label}
                       </span>
                     </button>
                   );
                 })}
+              </div>
+            </section>
+
+            {/* Kartu Ringkasan Kedai (di bawah Grid 4x2 seperti referensi) */}
+            <section
+              aria-label="Ringkasan kedai hari ini"
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                  Ringkasan Hari Ini
+                </h2>
+                <span className="text-[11px] font-semibold text-[var(--brand-green)]">
+                  {formatMonthID(payrollBurn.monthKey)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => setSubPage('attendance')}
+                  className="press-feedback rounded-xl bg-[var(--brand-green-soft)] p-2.5 min-h-[64px]"
+                >
+                  <p className="text-[11px] font-medium text-[var(--brand-green)]">
+                    Hadir
+                  </p>
+                  <p className="text-base font-bold text-[var(--brand-green)] tabular-nums mt-0.5">
+                    {presentCount}/{activeEmployees.length}
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSubPage(
+                      pendingOvertimes.length > 0
+                        ? 'spl'
+                        : pendingKasbons.length > 0
+                        ? 'kasbon'
+                        : unreadReports.length > 0
+                        ? 'reports'
+                        : 'leaves'
+                    )
+                  }
+                  className="press-feedback rounded-xl bg-[var(--accent-coffee-soft)] p-2.5 min-h-[64px]"
+                >
+                  <p className="text-[11px] font-medium text-[var(--accent-coffee)]">
+                    Perlu Tinjau
+                  </p>
+                  <p className="text-base font-bold text-[var(--accent-coffee)] tabular-nums mt-0.5">
+                    {totalReviewCount}
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('payroll')}
+                  className="press-feedback rounded-xl bg-[var(--bg-cream)] p-2.5 min-h-[64px]"
+                >
+                  <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                    Est. Gaji
+                  </p>
+                  <p className="text-sm font-bold text-[var(--ink-primary)] tabular-nums mt-1 truncate">
+                    {formatCompactRp(payrollBurn.totalNet)}
+                  </p>
+                </button>
               </div>
             </section>
 
@@ -1346,30 +1342,30 @@ export function OwnerToday({
             </div>
           )}
 
-          {/* SUB-PAGE 5: IZIN & SKD */}
+          {/* SUB-PAGE 5: IZIN & SKD (Khusus persetujuan izin pribadi Manager; izin karyawan tampil read-only di riwayat) */}
           {subPage === 'leaves' && (
             <div className="space-y-4">
-              {pendingLeaves.length === 0 ? (
+              {managerPendingLeaves.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center space-y-1">
                   <p className="text-sm font-bold text-[var(--ink-primary)]">
-                    Tidak ada pengajuan izin menunggu
+                    Tidak ada izin pribadi Manager menunggu
                   </p>
                   <p className="text-xs text-[var(--ink-secondary)]">
-                    Pengajuan izin pribadi Manager Operasional atau SKD yang belum diproses akan muncul di sini.
+                    Pengajuan izin, sakit, & tukar shift karyawan diproses oleh Manager Operasional dan dapat dipantau pada riwayat di bawah.
                   </p>
                 </div>
               ) : (
                 <section id="owner-section-leave" className="scroll-mt-20 space-y-2.5">
                   <div>
                     <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-                      Menunggu Persetujuan ({pendingLeaves.length})
+                      Izin Pribadi Manager Menunggu ({managerPendingLeaves.length})
                     </h2>
                     <p className="text-[11px] text-[var(--ink-secondary)]">
-                      Pengajuan pribadi Manager Operasional diproses Owner; pengajuan karyawan dikelola Manager Operasional.
+                      Pengajuan izin/sakit pribadi Manager Operasional diproses langsung oleh Owner.
                     </p>
                   </div>
                 <ul className="space-y-2.5">
-                  {pendingLeaves.map((req) => {
+                  {managerPendingLeaves.map((req) => {
                     const emp = users.find((u) => u.id === req.userId);
                     const isSick = req.type === 'Sakit';
                     return (
