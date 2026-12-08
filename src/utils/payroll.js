@@ -121,6 +121,33 @@ export function calculateOvertimeFullHours(record, user) {
   return Math.floor(extraMin / 60);
 }
 
+export function calculateApprovedSplHours(
+  userId,
+  monthKey = getMonthKey(),
+  overtimeRequests = []
+) {
+  return (overtimeRequests || [])
+    .filter(
+      (o) =>
+        o.userId === userId &&
+        String(o.dateKey || '').startsWith(monthKey) &&
+        o.status === 'Disetujui'
+    )
+    .reduce(
+      (sum, o) =>
+        sum +
+        Math.max(
+          0,
+          Number(
+            o.approvedHours !== null && o.approvedHours !== undefined
+              ? o.approvedHours
+              : o.requestedHours || 0
+          )
+        ),
+      0
+    );
+}
+
 export function computeMonthlyPayroll(
   user,
   records,
@@ -128,7 +155,8 @@ export function computeMonthlyPayroll(
   adjustment = {},
   kasbonRequests = [],
   leaveRequests = [],
-  offDayOverrides = []
+  offDayOverrides = [],
+  overtimeRequests = []
 ) {
   const monthRecords = records.filter(
     (r) => r.userId === user.id && r.dateKey.startsWith(monthKey)
@@ -158,13 +186,16 @@ export function computeMonthlyPayroll(
   const { daysInMonth, offDaysCount, requiredWorkDays } =
     computeMonthWorkSchedule(user, monthKey, offDayOverrides);
 
-  const autoOvertimeHours = monthRecords.reduce(
-    (acc, r) => acc + calculateOvertimeFullHours(r, user),
-    0
+  // Lembur 100% dihitung dari SPL yang disetujui Owner (absen pulang lama tanpa SPL = 0 lembur)
+  const splOvertimeHours = calculateApprovedSplHours(
+    user.id,
+    monthKey,
+    overtimeRequests
   );
+  const autoOvertimeHours = splOvertimeHours;
 
   const extraManualOvertimeHours = Math.max(0, Number(adjustment.extraOvertimeHours || 0));
-  const overtimeHours = autoOvertimeHours + extraManualOvertimeHours;
+  const overtimeHours = splOvertimeHours + extraManualOvertimeHours;
 
   const monthlyBaseSalary = Number(user.baseSalary ?? 2000000);
   const paidDays = presentDays + paidSickDays;
@@ -221,6 +252,7 @@ export function computeMonthlyPayroll(
     paidDays,
     lateCount,
     totalWorkedMinutes,
+    splOvertimeHours,
     autoOvertimeHours,
     extraManualOvertimeHours,
     overtimeHours,

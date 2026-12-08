@@ -130,6 +130,7 @@ export function loadAppState() {
         records: [],
         leaveRequests: [],
         kasbonRequests: [],
+        overtimeRequests: [],
         offDayOverrides: [],
         managerReports: [],
         payrollAdjustments: {},
@@ -152,6 +153,7 @@ export function loadAppState() {
       records: Array.isArray(parsed.records) ? parsed.records : [],
       leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
       kasbonRequests: Array.isArray(parsed.kasbonRequests) ? parsed.kasbonRequests : [],
+      overtimeRequests: Array.isArray(parsed.overtimeRequests) ? parsed.overtimeRequests : [],
       offDayOverrides: Array.isArray(parsed.offDayOverrides) ? parsed.offDayOverrides : [],
       managerReports: Array.isArray(parsed.managerReports) ? parsed.managerReports : [],
       payrollAdjustments:

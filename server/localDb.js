@@ -181,6 +181,24 @@ function initSchema(db) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS overtime_requests (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      date_key TEXT NOT NULL,
+      requested_hours INTEGER NOT NULL DEFAULT 1,
+      approved_hours INTEGER,
+      reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Menunggu',
+      submitted_by_id TEXT NOT NULL DEFAULT '',
+      submitted_by_name TEXT NOT NULL DEFAULT '',
+      owner_note TEXT DEFAULT '',
+      reviewed_by_name TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_overtime_user_date
+      ON overtime_requests(user_id, date_key DESC);
+
     CREATE TABLE IF NOT EXISTS kasbon_requests (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
@@ -651,6 +669,11 @@ export function fetchAllLocalData(token, monthsBack = 3) {
       managerReports: db
         .prepare('SELECT * FROM manager_reports ORDER BY created_at DESC LIMIT 36')
         .all(),
+      overtimeRequests: cutoffDate
+        ? db
+            .prepare("SELECT * FROM overtime_requests WHERE date_key >= ? OR status = 'Menunggu' ORDER BY created_at DESC")
+            .all(cutoffDate)
+        : db.prepare('SELECT * FROM overtime_requests ORDER BY created_at DESC').all(),
     };
   }
 
@@ -726,6 +749,17 @@ export function fetchAllLocalData(token, monthsBack = 3) {
       managerReports: db
         .prepare('SELECT * FROM manager_reports ORDER BY created_at DESC LIMIT 36')
         .all(),
+      overtimeRequests: cutoffDate
+        ? db
+            .prepare(
+              `SELECT * FROM overtime_requests WHERE user_id IN (${placeholders}) AND (date_key >= ? OR status = 'Menunggu') ORDER BY created_at DESC`
+            )
+            .all(...teamIds, cutoffDate)
+        : db
+            .prepare(
+              `SELECT * FROM overtime_requests WHERE user_id IN (${placeholders}) ORDER BY created_at DESC`
+            )
+            .all(...teamIds),
     };
   }
 
@@ -780,6 +814,13 @@ export function fetchAllLocalData(token, monthsBack = 3) {
           .prepare('SELECT * FROM off_day_overrides WHERE user_id = ? ORDER BY date_key ASC')
           .all(me.id),
     managerReports: [],
+    overtimeRequests: cutoffDate
+      ? db
+          .prepare("SELECT * FROM overtime_requests WHERE user_id = ? AND (date_key >= ? OR status = 'Menunggu') ORDER BY created_at DESC")
+          .all(me.id, cutoffDate)
+      : db
+          .prepare('SELECT * FROM overtime_requests WHERE user_id = ? ORDER BY created_at DESC')
+          .all(me.id),
   };
 }
 
@@ -1294,6 +1335,90 @@ export function markManagerReportReadLocal(token, id) {
   return db.prepare('SELECT * FROM manager_reports WHERE id = ?').get(id);
 }
 
+export function insertOvertimeBatchLocal(token, payload) {
+  const me = requireManagerOrOwnerLocal(token);
+  const db = getLocalDb();
+  const items = Array.isArray(payload.items) ? payload.items : [payload];
+  const nowIso = new Date().toISOString();
+  const insertStmt = db.prepare(`
+    INSERT INTO overtime_requests (
+      id, user_id, date_key, requested_hours, approved_hours, reason,
+      status, submitted_by_id, submitted_by_name, owner_note, reviewed_by_name, created_at
+    ) VALUES (?, ?, ?, ?, NULL, ?, 'Menunggu', ?, ?, '', '', ?)
+  `);
+
+  const savedList = [];
+  for (const item of items) {
+    const uid = String(item.user_id || '').trim();
+    if (!uid) continue;
+    if (me.role === 'manager' && uid !== me.id) {
+      const target = db.prepare('SELECT role FROM employees WHERE id = ?').get(uid);
+      if (target && target.role !== 'employee') {
+        throw createAuthError('Manager Operasional hanya dapat mengajukan SPL untuk karyawan atau diri sendiri.', 403);
+      }
+    }
+    const id = item.id || `spl-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const hours = Math.max(1, Math.round(Number(item.requested_hours || 1)));
+    insertStmt.run(
+      id,
+      uid,
+      item.date_key,
+      hours,
+      String(item.reason || ''),
+      me.id,
+      me.name,
+      item.created_at || nowIso
+    );
+    const saved = db.prepare('SELECT * FROM overtime_requests WHERE id = ?').get(id);
+    if (saved) savedList.push(saved);
+  }
+
+  writeAuditLocal(
+    me,
+    'SUBMIT_SPL',
+    `Ajukan SPL untuk ${savedList.length} orang (${items[0]?.date_key || ''})`
+  );
+  return savedList;
+}
+
+export function updateOvertimeStatusLocal(
+  token,
+  id,
+  status,
+  { approvedHours = null, ownerNote = '' } = {}
+) {
+  const me = requireOwnerLocal(token);
+  const db = getLocalDb();
+  const existing = db.prepare('SELECT requested_hours FROM overtime_requests WHERE id = ?').get(id);
+  if (!existing) {
+    throw createAuthError('Data SPL lembur tidak ditemukan.', 404);
+  }
+  const finalHours =
+    status === 'Disetujui'
+      ? Math.max(
+          0,
+          Math.round(
+            Number(
+              approvedHours !== null && approvedHours !== undefined
+                ? approvedHours
+                : existing.requested_hours || 0
+            )
+          )
+        )
+      : null;
+
+  db.prepare(
+    'UPDATE overtime_requests SET status = ?, approved_hours = ?, owner_note = ?, reviewed_by_name = ? WHERE id = ?'
+  ).run(status, finalHours, String(ownerNote || ''), me.name, id);
+
+  writeAuditLocal(
+    me,
+    'UPDATE_SPL',
+    `SPL ${id} -> ${status}${finalHours !== null ? ` (${finalHours} jam)` : ''}`
+  );
+  return db.prepare('SELECT * FROM overtime_requests WHERE id = ?').get(id);
+}
+
 export function insertKasbonLocal(token, req) {
   const me = requireSessionLocal(token);
   const db = getLocalDb();
@@ -1626,6 +1751,7 @@ export function resetOperationalDataLocal(token) {
     DELETE FROM payslips;
     DELETE FROM off_day_overrides;
     DELETE FROM manager_reports;
+    DELETE FROM overtime_requests;
   `);
   writeAuditLocal(me, 'RESET_DATA', 'Mereset seluruh data operasional (absen, izin, kasbon, slip gaji)');
 }

@@ -10,7 +10,7 @@ import {
 } from '../utils/storage';
 import { formatDistance } from '../utils/geo';
 import {
-  calculateOvertimeFullHours,
+  calculateApprovedSplHours,
   computeMonthWorkSchedule,
   DAY_OF_WEEK_OPTIONS,
   formatMonthID,
@@ -43,6 +43,7 @@ export function ManagerPersonalTab({
   records,
   leaveRequests,
   kasbonRequests,
+  overtimeRequests = [],
   payslips,
   offDayOverrides,
   onOpenAttendance,
@@ -103,6 +104,7 @@ export function ManagerPersonalTab({
           <EmployeeHistory
             user={user}
             records={records}
+            overtimeRequests={overtimeRequests}
             onGoToClockIn={() => setSubTab('absen')}
           />
         </div>
@@ -707,10 +709,98 @@ export function ManagerLeavesTab({
   currentUser,
   users,
   leaveRequests,
+  overtimeRequests = [],
   onUpdateLeaveStatus,
+  onSubmitOvertimeBatch,
 }) {
+  const [sectionTab, setSectionTab] = useState('leave'); // 'leave' | 'spl'
   const [filter, setFilter] = useState('pending'); // 'pending' | 'all'
   const [skdPreview, setSkdPreview] = useState(null);
+
+  // State form SPL Lembur (pola dropdown + keranjang daftar)
+  const eligibleSplStaff = users.filter(
+    (u) => (u.role === 'employee' || u.id === currentUser.id) && u.isActive !== false
+  );
+  const [splCart, setSplCart] = useState([]); // [{ userId, hours }]
+  const [splPickUserId, setSplPickUserId] = useState('');
+  const [splPickHours, setSplPickHours] = useState('1');
+  const [splDateKey, setSplDateKey] = useState(() => getTodayKey());
+  const [splReason, setSplReason] = useState('');
+  const [splError, setSplError] = useState('');
+  const [splSuccess, setSplSuccess] = useState('');
+  const [splSubmitting, setSplSubmitting] = useState(false);
+
+  const availableSplStaff = eligibleSplStaff.filter(
+    (u) => !splCart.some((item) => item.userId === u.id)
+  );
+  const activePickUserId = availableSplStaff.some((u) => u.id === splPickUserId)
+    ? splPickUserId
+    : availableSplStaff[0]?.id || '';
+
+  const handleAddToSplCart = () => {
+    setSplError('');
+    setSplSuccess('');
+    if (!activePickUserId) {
+      setSplError('Semua karyawan aktif sudah masuk ke daftar SPL.');
+      return;
+    }
+    const hrs = Math.round(Number(splPickHours || 0));
+    if (hrs < 1 || hrs > 12) {
+      setSplError('Jumlah jam lembur harus antara 1 sampai 12 jam penuh.');
+      return;
+    }
+    setSplCart((prev) => [...prev, { userId: activePickUserId, hours: hrs }]);
+    setSplPickHours('1');
+  };
+
+  const handleAdjustCartHours = (uid, delta) => {
+    setSplCart((prev) =>
+      prev.map((item) =>
+        item.userId === uid
+          ? { ...item, hours: Math.min(12, Math.max(1, item.hours + delta)) }
+          : item
+      )
+    );
+  };
+
+  const handleRemoveFromSplCart = (uid) => {
+    setSplCart((prev) => prev.filter((item) => item.userId !== uid));
+  };
+
+  const totalSplCartHours = splCart.reduce((sum, item) => sum + item.hours, 0);
+
+  const handleSubmitSplForm = async (e) => {
+    e.preventDefault();
+    setSplError('');
+    setSplSuccess('');
+    if (splCart.length === 0) {
+      setSplError('Tambahkan minimal 1 karyawan ke daftar SPL terlebih dahulu.');
+      return;
+    }
+    if (!splReason.trim()) {
+      setSplError('Tuliskan alasan atau uraian tugas lembur untuk ditinjau Owner.');
+      return;
+    }
+    if (!onSubmitOvertimeBatch) return;
+    setSplSubmitting(true);
+    try {
+      await onSubmitOvertimeBatch({
+        entries: splCart.map((item) => ({
+          userId: item.userId,
+          requestedHours: item.hours,
+        })),
+        dateKey: splDateKey,
+        reason: splReason.trim(),
+      });
+      const count = splCart.length;
+      const tot = totalSplCartHours;
+      setSplCart([]);
+      setSplReason('');
+      setSplSuccess(`SPL lembur (${count} orang, total ${tot} jam) terkirim ke Owner.`);
+    } finally {
+      setSplSubmitting(false);
+    }
+  };
 
   const employeeIds = new Set(
     users.filter((u) => u.role === 'employee').map((u) => u.id)
@@ -730,43 +820,356 @@ export function ManagerLeavesTab({
     (l) => l.status === 'Menunggu' || (l.type === 'Sakit' && l.skdStatus === 'pending')
   ).length;
 
+  const sortedSplList = [...overtimeRequests].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+  const pendingSplCount = sortedSplList.filter((o) => o.status === 'Menunggu').length;
+
   return (
     <div className="space-y-4">
       <div>
         <h1 className="font-display text-2xl font-semibold text-[var(--ink-primary)]">
-          Persetujuan Izin & SKD
+          {sectionTab === 'leave' ? 'Persetujuan Izin & SKD' : 'Pengajuan SPL Lembur'}
         </h1>
         <p className="text-xs text-[var(--ink-secondary)]">
-          Proses pengajuan izin, sakit (verifikasi SKD), dan tukar shift karyawan. Kasbon langsung ke Owner.
+          {sectionTab === 'leave'
+            ? 'Proses pengajuan izin, sakit (verifikasi SKD), dan tukar shift karyawan.'
+            : 'Ajukan Surat Perintah Lembur (SPL) ke Owner. Tanpa SPL disetujui, lembur tidak dihitung di gaji.'}
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5">
+      {/* Switcher Izin & SKD vs SPL Lembur */}
+      <div
+        role="group"
+        aria-label="Pilih sub menu Izin atau SPL Lembur"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
+      >
         <button
           type="button"
-          aria-pressed={filter === 'pending'}
-          onClick={() => setFilter('pending')}
+          aria-pressed={sectionTab === 'leave'}
+          onClick={() => setSectionTab('leave')}
           className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
-            filter === 'pending'
+            sectionTab === 'leave'
+              ? 'bg-[var(--brand-green)] text-white shadow-sm'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+          }`}
+        >
+          Izin & SKD ({pendingCount})
+        </button>
+        <button
+          type="button"
+          aria-pressed={sectionTab === 'spl'}
+          onClick={() => setSectionTab('spl')}
+          className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+            sectionTab === 'spl'
               ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
               : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
           }`}
         >
-          Perlu Tindakan ({pendingCount})
-        </button>
-        <button
-          type="button"
-          aria-pressed={filter === 'all'}
-          onClick={() => setFilter('all')}
-          className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
-            filter === 'all'
-              ? 'bg-[var(--ink-primary)] text-white shadow-sm'
-              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-          }`}
-        >
-          Semua ({teamLeaves.length})
+          SPL Lembur ({pendingSplCount})
         </button>
       </div>
+
+      {sectionTab === 'spl' ? (
+        <div className="space-y-4">
+          <form
+            onSubmit={handleSubmitSplForm}
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-4"
+            noValidate
+          >
+            {/* Baris Tambah Karyawan ke Keranjang SPL */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 space-y-3">
+              <p className="text-xs font-bold text-[var(--ink-primary)]">
+                1. Tambah Karyawan & Jam Lembur
+              </p>
+              <div className="grid grid-cols-[1fr_84px] gap-2">
+                <div className="space-y-1">
+                  <label htmlFor="spl-pick-emp" className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    Nama Karyawan
+                  </label>
+                  <select
+                    id="spl-pick-emp"
+                    value={activePickUserId}
+                    disabled={availableSplStaff.length === 0}
+                    onChange={(e) => setSplPickUserId(e.target.value)}
+                    className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-55"
+                  >
+                    {availableSplStaff.length === 0 ? (
+                      <option value="">Semua sudah ditambahkan</option>
+                    ) : (
+                      availableSplStaff.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.name}
+                          {emp.id === currentUser.id ? ' (Saya)' : ''}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="spl-pick-hours" className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    Jam
+                  </label>
+                  <input
+                    id="spl-pick-hours"
+                    type="number"
+                    min="1"
+                    max="12"
+                    value={splPickHours}
+                    onChange={(e) => setSplPickHours(e.target.value)}
+                    className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-2.5 text-sm font-bold text-center tabular-nums text-[var(--ink-primary)]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {[1, 2, 3, 4].map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => setSplPickHours(String(h))}
+                    className={`press-feedback min-h-11 rounded-xl text-xs font-bold tabular-nums ${
+                      Number(splPickHours) === h
+                        ? 'bg-[var(--accent-coffee)] text-white'
+                        : 'border border-[var(--border-subtle)] bg-[var(--surface-white)] text-[var(--ink-secondary)]'
+                    }`}
+                  >
+                    {h} jam
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={availableSplStaff.length === 0}
+                onClick={handleAddToSplCart}
+                className="press-feedback w-full min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)] disabled:opacity-45"
+              >
+                + Tambah ke Daftar SPL
+              </button>
+            </div>
+
+            {/* Keranjang / Daftar Karyawan dalam SPL ini */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[var(--ink-primary)]">
+                  2. Daftar SPL ({splCart.length} orang | {totalSplCartHours} jam)
+                </p>
+                {splCart.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSplCart([])}
+                    className="text-[11px] font-bold text-[var(--danger)] hover:underline"
+                  >
+                    Kosongkan
+                  </button>
+                )}
+              </div>
+
+              {splCart.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-[var(--border-control)] bg-[var(--bg-cream)]/60 px-3 py-3 text-center text-xs text-[var(--ink-secondary)]">
+                  Belum ada karyawan di daftar SPL. Pilih nama dan jam di atas lalu ketuk Tambah ke Daftar SPL.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {splCart.map((item) => {
+                    const emp = eligibleSplStaff.find((u) => u.id === item.userId);
+                    return (
+                      <li
+                        key={item.userId}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[var(--ink-primary)] truncate">
+                            {emp?.name || item.userId}
+                            {item.userId === currentUser.id ? ' (Saya)' : ''}
+                          </p>
+                          <p className="text-[11px] text-[var(--ink-secondary)]">
+                            {emp?.position || 'Barista'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleAdjustCartHours(item.userId, -1)}
+                            aria-label={`Kurangi jam lembur ${emp?.name || ''}`}
+                            className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)]"
+                          >
+                            -
+                          </button>
+                          <span className="min-w-[44px] text-center text-xs font-bold text-[var(--ink-primary)] tabular-nums">
+                            {item.hours} jam
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleAdjustCartHours(item.userId, 1)}
+                            aria-label={`Tambah jam lembur ${emp?.name || ''}`}
+                            className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-sm font-bold text-[var(--ink-primary)]"
+                          >
+                            +
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFromSplCart(item.userId)}
+                            aria-label={`Hapus ${emp?.name || ''} dari daftar SPL`}
+                            className="press-feedback flex h-11 w-10 items-center justify-center rounded-xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] text-[var(--danger)]"
+                          >
+                            <IconTrash className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* Tanggal & Alasan SPL */}
+            <div className="ticket-divider pt-3 space-y-3">
+              <div className="space-y-1">
+                <label htmlFor="spl-date" className="block text-xs font-semibold text-[var(--ink-primary)]">
+                  Tanggal Lembur
+                </label>
+                <input
+                  id="spl-date"
+                  type="date"
+                  value={splDateKey}
+                  onChange={(e) => setSplDateKey(e.target.value)}
+                  className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="spl-reason" className="block text-xs font-semibold text-[var(--ink-primary)]">
+                  Alasan / Tugas Lembur
+                </label>
+                <textarea
+                  id="spl-reason"
+                  rows="3"
+                  value={splReason}
+                  onChange={(e) => setSplReason(e.target.value)}
+                  placeholder="Contoh: Persiapan stok bahan & deep cleaning menjelang event weekend"
+                  className="w-full rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] p-3 text-xs text-[var(--ink-primary)]"
+                />
+              </div>
+            </div>
+
+            {splError && (
+              <p role="alert" className="rounded-xl bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs font-semibold text-[var(--danger)]">
+                {splError}
+              </p>
+            )}
+            {splSuccess && (
+              <p role="status" className="rounded-xl bg-[var(--brand-green-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--brand-green)]">
+                {splSuccess}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={splSubmitting || splCart.length === 0}
+              className="press-feedback w-full min-h-12 rounded-xl bg-[var(--accent-coffee)] px-4 py-3 text-sm font-bold text-white hover:bg-[var(--accent-coffee-dark)] disabled:opacity-45"
+            >
+              {splSubmitting
+                ? 'Mengirim SPL...'
+                : splCart.length > 0
+                ? `Kirim SPL ke Owner (${splCart.length} orang, ${totalSplCartHours} jam)`
+                : 'Kirim SPL ke Owner'}
+            </button>
+          </form>
+
+          {/* Riwayat Pengajuan SPL */}
+          <section className="space-y-2.5">
+            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+              Riwayat Pengajuan SPL ({sortedSplList.length})
+            </h2>
+            {sortedSplList.length === 0 ? (
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center">
+                <p className="text-xs text-[var(--ink-secondary)]">
+                  Belum ada pengajuan SPL lembur.
+                </p>
+              </div>
+            ) : (
+              <ul className="space-y-2.5">
+                {sortedSplList.map((spl) => {
+                  const emp = users.find((u) => u.id === spl.userId);
+                  const isRevised =
+                    spl.status === 'Disetujui' &&
+                    spl.approvedHours !== null &&
+                    spl.approvedHours !== undefined &&
+                    spl.approvedHours !== spl.requestedHours;
+                  const finalHours =
+                    spl.status === 'Disetujui'
+                      ? spl.approvedHours ?? spl.requestedHours
+                      : spl.requestedHours;
+                  return (
+                    <li
+                      key={spl.id}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[var(--ink-primary)]">
+                            {emp?.name || 'Karyawan'} | {finalHours} jam
+                          </p>
+                          <p className="text-xs text-[var(--ink-secondary)]">
+                            {formatDateID(spl.dateKey)}
+                            {isRevised ? ` (Diajukan ${spl.requestedHours} jam, direvisi Owner)` : ''}
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-lg px-2 py-0.5 text-xs font-semibold shrink-0 ${
+                            spl.status === 'Disetujui'
+                              ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                              : spl.status === 'Ditolak'
+                              ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                              : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                          }`}
+                        >
+                          {spl.status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--ink-secondary)]">{spl.reason}</p>
+                      {spl.ownerNote && (
+                        <p className="rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs text-[var(--ink-primary)]">
+                          <strong className="font-semibold">Catatan Owner:</strong> {spl.ownerNote}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5">
+            <button
+              type="button"
+              aria-pressed={filter === 'pending'}
+              onClick={() => setFilter('pending')}
+              className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+                filter === 'pending'
+                  ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+              }`}
+            >
+              Perlu Tindakan ({pendingCount})
+            </button>
+            <button
+              type="button"
+              aria-pressed={filter === 'all'}
+              onClick={() => setFilter('all')}
+              className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+                filter === 'all'
+                  ? 'bg-[var(--ink-primary)] text-white shadow-sm'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+              }`}
+            >
+              Semua ({teamLeaves.length})
+            </button>
+          </div>
 
       {visibleLeaves.length === 0 ? (
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-6 text-center space-y-1.5">
@@ -958,6 +1361,8 @@ export function ManagerLeavesTab({
           </div>
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -966,6 +1371,7 @@ export function ManagerReportTab({
   users,
   records,
   leaveRequests,
+  overtimeRequests = [],
   offDayOverrides = [],
   managerReports = [],
   onSubmitManagerReport,
@@ -984,9 +1390,10 @@ export function ManagerReportTab({
       const presentDateSet = new Set(monthRecs.map((r) => r.dateKey));
       const presentDays = presentDateSet.size;
       const lateDays = monthRecs.filter((r) => r.lateMinutes > 0).length;
-      const overtimeHours = monthRecs.reduce(
-        (sum, r) => sum + calculateOvertimeFullHours(r, emp),
-        0
+      const overtimeHours = calculateApprovedSplHours(
+        emp.id,
+        monthKey,
+        overtimeRequests
       );
       const monthLeaves = leaveRequests.filter(
         (l) => l.userId === emp.id && String(l.dateKey || '').startsWith(monthKey)
@@ -1012,7 +1419,7 @@ export function ManagerReportTab({
         overtimeHours,
       };
     });
-  }, [staffList, records, leaveRequests, offDayOverrides, monthKey]);
+  }, [staffList, records, leaveRequests, overtimeRequests, offDayOverrides, monthKey]);
 
   const totalPresent = recapRows.reduce((s, r) => s + r.presentDays, 0);
   const totalPaidSick = recapRows.reduce((s, r) => s + r.paidSickDays, 0);

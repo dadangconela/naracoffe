@@ -19,6 +19,7 @@ export default function OwnerPayrollView({
   payrollAdjustments,
   kasbonRequests = [],
   leaveRequests = [],
+  overtimeRequests = [],
   offDayOverrides = [],
   payslips,
   onSaveAdjustment,
@@ -50,7 +51,8 @@ export default function OwnerPayrollView({
       adj,
       kasbonRequests,
       leaveRequests,
-      offDayOverrides
+      offDayOverrides,
+      overtimeRequests
     );
     const published = payslips.find(
       (p) => p.userId === emp.id && p.monthKey === monthKey

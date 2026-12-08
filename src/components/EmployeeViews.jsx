@@ -9,7 +9,7 @@ import {
 } from '../utils/storage';
 import { formatDistance } from '../utils/geo';
 import {
-  calculateOvertimeFullHours,
+  calculateApprovedSplHours,
   computeSkdDeadlineIso,
   formatMonthID,
   formatRupiah,
@@ -677,7 +677,12 @@ export function EmployeeHome({
   );
 }
 
-export function EmployeeHistory({ user, records, onGoToClockIn }) {
+export function EmployeeHistory({
+  user,
+  records,
+  overtimeRequests = [],
+  onGoToClockIn,
+}) {
   const [selectedRecord, setSelectedRecord] = useState(null);
 
   const myRecords = records
@@ -694,10 +699,19 @@ export function EmployeeHistory({ user, records, onGoToClockIn }) {
   ).length;
   const monthOnTimeRate =
     monthDays > 0 ? Math.round((monthOnTimeDays / monthDays) * 100) : null;
-  const monthOvertimeHours = thisMonthRecords.reduce(
-    (sum, r) => sum + calculateOvertimeFullHours(r, user),
-    0
+  const monthOvertimeHours = calculateApprovedSplHours(
+    user.id,
+    currentMonthKey,
+    overtimeRequests
   );
+  const myApprovedSpls = (overtimeRequests || [])
+    .filter(
+      (o) =>
+        o.userId === user.id &&
+        String(o.dateKey || '').startsWith(currentMonthKey) &&
+        o.status === 'Disetujui'
+    )
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
 
   useEffect(() => {
     if (!selectedRecord) return;
@@ -745,12 +759,44 @@ export function EmployeeHistory({ user, records, onGoToClockIn }) {
             </p>
           </div>
           <div className="rounded-xl bg-[var(--accent-coffee-soft)] p-2.5">
-            <p className="text-[11px] text-[var(--accent-coffee)]">Lembur</p>
+            <p className="text-[11px] text-[var(--accent-coffee)]">Lembur SPL</p>
             <p className="text-base font-bold text-[var(--accent-coffee)] mt-0.5">
               {monthOvertimeHours} jam
             </p>
           </div>
         </div>
+        {myApprovedSpls.length > 0 && (
+          <div className="ticket-divider pt-2.5 space-y-1.5">
+            <p className="text-[11px] font-bold text-[var(--ink-primary)]">
+              SPL Lembur Disetujui Owner ({myApprovedSpls.length})
+            </p>
+            <ul className="space-y-1.5">
+              {myApprovedSpls.map((spl) => {
+                const hrs = spl.approvedHours ?? spl.requestedHours;
+                return (
+                  <li
+                    key={spl.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[var(--ink-primary)] truncate">
+                        {formatDateID(spl.dateKey)} | {spl.reason}
+                      </p>
+                      {spl.ownerNote && (
+                        <p className="text-[11px] text-[var(--ink-secondary)] truncate">
+                          Catatan Owner: {spl.ownerNote}
+                        </p>
+                      )}
+                    </div>
+                    <span className="rounded-lg bg-[var(--brand-green-soft)] px-2 py-0.5 text-xs font-bold text-[var(--brand-green)] tabular-nums shrink-0">
+                      +{hrs} jam
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
       </section>
 
       {myRecords.length === 0 ? (

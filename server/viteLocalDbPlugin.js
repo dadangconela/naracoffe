@@ -14,6 +14,7 @@ import {
   getLocalDbPaths,
   insertKasbonLocal,
   insertLeaveLocal,
+  insertOvertimeBatchLocal,
   loginLocal,
   logoutLocal,
   markManagerReportReadLocal,
@@ -28,6 +29,7 @@ import {
   updateEmployeeScheduleLocal,
   updateKasbonStatusLocal,
   updateLeaveStatusLocal,
+  updateOvertimeStatusLocal,
   uploadLeaveSkdLocal,
   upsertAdjustmentLocal,
   upsertAttendanceLocal,
@@ -300,6 +302,24 @@ export function localDbPlugin() {
             );
             const saved = markManagerReportReadLocal(token, id);
             broadcast('sync', { kind: 'report' });
+            return sendJson(res, 200, { ok: true, record: saved });
+          }
+
+          if (req.method === 'POST' && pathname === '/api/local-db/overtime') {
+            const body = await readJsonBody(req);
+            const saved = insertOvertimeBatchLocal(token, body);
+            broadcast('sync', { kind: 'overtime' });
+            return sendJson(res, 200, { ok: true, records: saved });
+          }
+
+          if (req.method === 'PATCH' && pathname.startsWith('/api/local-db/overtime/')) {
+            const id = decodeURIComponent(pathname.slice('/api/local-db/overtime/'.length));
+            const body = await readJsonBody(req);
+            const saved = updateOvertimeStatusLocal(token, id, body.status, {
+              approvedHours: body.approvedHours ?? null,
+              ownerNote: body.ownerNote || '',
+            });
+            broadcast('sync', { kind: 'overtime' });
             return sendJson(res, 200, { ok: true, record: saved });
           }
 

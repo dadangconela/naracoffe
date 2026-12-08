@@ -28,6 +28,7 @@ import {
   dbDeleteOffDayOverride,
   dbInsertKasbon,
   dbInsertLeave,
+  dbInsertOvertimeBatch,
   dbLogin,
   dbLogout,
   dbMarkManagerReportRead,
@@ -38,6 +39,7 @@ import {
   dbUpdateEmployeeSchedule,
   dbUpdateKasbonStatus,
   dbUpdateLeaveStatus,
+  dbUpdateOvertimeStatus,
   dbUploadLeaveSkd,
   dbUpsertAdjustment,
   dbUpsertAttendance,
@@ -89,6 +91,7 @@ const EMPTY_CONNECTED_STATE = {
   records: [],
   leaveRequests: [],
   kasbonRequests: [],
+  overtimeRequests: [],
   offDayOverrides: [],
   managerReports: [],
   payrollAdjustments: {},
@@ -101,6 +104,7 @@ export default function App() {
     isDatabaseConnected ? EMPTY_CONNECTED_STATE : loadAppState()
   );
   const [activeTab, setActiveTab] = useState('home');
+  const [ownerHomeResetSignal, setOwnerHomeResetSignal] = useState(0);
   const [deepLinkTarget, setDeepLinkTarget] = useState(null); // { section, subtab, ts }
   const [attendanceMode, setAttendanceMode] = useState(null);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
@@ -908,6 +912,126 @@ export default function App() {
     }
   };
 
+  const handleSubmitOvertimeBatch = async ({
+    entries = [],
+    userIds = [],
+    dateKey,
+    requestedHours = 1,
+    reason,
+  }) => {
+    const nowIso = new Date().toISOString();
+    const normalizedEntries =
+      entries.length > 0
+        ? entries
+        : (userIds || []).map((uid) => ({
+            userId: uid,
+            requestedHours,
+          }));
+
+    const newItems = normalizedEntries.map((entry, idx) => ({
+      id: `spl-${Date.now()}-${idx}`,
+      userId: entry.userId,
+      dateKey,
+      requestedHours: Math.max(1, Math.round(Number(entry.requestedHours || 1))),
+      approvedHours: null,
+      reason,
+      status: 'Menunggu',
+      submittedById: activeUser.id,
+      submittedByName: activeUser.name,
+      ownerNote: '',
+      reviewedByName: '',
+      createdAt: nowIso,
+    }));
+    if (newItems.length === 0) return;
+
+    const totalHrs = newItems.reduce((sum, it) => sum + it.requestedHours, 0);
+
+    setState((prev) => ({
+      ...prev,
+      overtimeRequests: [...newItems, ...(prev.overtimeRequests || [])],
+    }));
+
+    try {
+      const saved = await dbInsertOvertimeBatch(newItems);
+      if (saved.length > 0) {
+        const tempIds = new Set(newItems.map((i) => i.id));
+        setState((prev) => ({
+          ...prev,
+          overtimeRequests: [
+            ...saved,
+            ...(prev.overtimeRequests || []).filter((o) => !tempIds.has(o.id)),
+          ],
+        }));
+      }
+      showToast(
+        `SPL lembur (${newItems.length} orang, total ${totalHrs} jam) terkirim ke Owner.`
+      );
+    } catch (err) {
+      showToast(`Gagal mengirim SPL ke server: ${err.message}`);
+    }
+  };
+
+  const handleUpdateOvertimeStatus = async (
+    id,
+    status,
+    { approvedHours = null, ownerNote = '' } = {}
+  ) => {
+    const target = (state.overtimeRequests || []).find((o) => o.id === id);
+    const finalHours =
+      status === 'Disetujui'
+        ? Math.max(
+            0,
+            Math.round(
+              Number(
+                approvedHours !== null && approvedHours !== undefined
+                  ? approvedHours
+                  : target?.requestedHours || 0
+              )
+            )
+          )
+        : null;
+    const cleanNote = String(ownerNote || '').trim();
+
+    setState((prev) => ({
+      ...prev,
+      overtimeRequests: (prev.overtimeRequests || []).map((o) =>
+        o.id === id
+          ? {
+              ...o,
+              status,
+              approvedHours: finalHours,
+              ownerNote: cleanNote,
+              reviewedByName: activeUser.name,
+            }
+          : o
+      ),
+    }));
+
+    try {
+      const saved = await dbUpdateOvertimeStatus(id, status, {
+        approvedHours: finalHours,
+        ownerNote: cleanNote,
+      });
+      if (saved) {
+        setState((prev) => ({
+          ...prev,
+          overtimeRequests: (prev.overtimeRequests || []).map((o) =>
+            o.id === id ? saved : o
+          ),
+        }));
+      }
+      showToast(
+        status === 'Disetujui'
+          ? target && finalHours !== target.requestedHours
+            ? `SPL lembur direvisi menjadi ${finalHours} jam dan disetujui.`
+            : `SPL lembur ${finalHours} jam disetujui.`
+          : 'Pengajuan SPL lembur ditolak.'
+      );
+    } catch (err) {
+      showToast(`Gagal memperbarui status SPL: ${err.message}`);
+    }
+  };
+
   const handleSubmitKasbon = async ({ userId, monthKey, amount, reason }) => {
     const newKasbon = {
       id: `kasbon-${Date.now()}`,
@@ -1220,7 +1344,7 @@ export default function App() {
 
   const navItems = isOwner
     ? [
-        { id: 'home', label: 'Hari Ini', Icon: IconClock },
+        { id: 'home', label: 'Beranda', Icon: IconClock },
         { id: 'staff', label: 'Karyawan', Icon: IconTeam },
         { id: 'payroll', label: 'Gaji', Icon: IconWallet },
         { id: 'settings', label: 'Atur', Icon: IconSettings },
@@ -1344,7 +1468,7 @@ export default function App() {
         <div
           role={toast.tone === 'error' ? 'alert' : 'status'}
           aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
-          style={{ top: 'calc(4.5rem + env(safe-area-inset-top))' }}
+          style={{ bottom: 'calc(5.25rem + env(safe-area-inset-bottom))' }}
           className={`fixed left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-[416px] flex items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs font-semibold shadow-lg ${
             toast.tone === 'error'
               ? 'border border-[var(--danger)]/40 bg-[var(--danger-bg)] text-[var(--danger)]'
@@ -1384,6 +1508,7 @@ export default function App() {
           <EmployeeHistory
             user={activeUser}
             records={state.records}
+            overtimeRequests={state.overtimeRequests || []}
             onGoToClockIn={() => setActiveTab('home')}
           />
         )}
@@ -1414,6 +1539,7 @@ export default function App() {
             records={state.records}
             leaveRequests={state.leaveRequests}
             kasbonRequests={state.kasbonRequests || []}
+            overtimeRequests={state.overtimeRequests || []}
             payslips={state.payslips}
             offDayOverrides={state.offDayOverrides || []}
             onOpenAttendance={(mode) => setAttendanceMode(mode)}
@@ -1445,7 +1571,9 @@ export default function App() {
             currentUser={activeUser}
             users={state.users}
             leaveRequests={state.leaveRequests}
+            overtimeRequests={state.overtimeRequests || []}
             onUpdateLeaveStatus={handleUpdateLeaveStatus}
+            onSubmitOvertimeBatch={handleSubmitOvertimeBatch}
           />
         )}
         {isManager && activeTab === 'report' && (
@@ -1453,6 +1581,7 @@ export default function App() {
             users={state.users}
             records={state.records}
             leaveRequests={state.leaveRequests}
+            overtimeRequests={state.overtimeRequests || []}
             offDayOverrides={state.offDayOverrides || []}
             managerReports={state.managerReports || []}
             onSubmitManagerReport={handleSubmitManagerReport}
@@ -1465,13 +1594,16 @@ export default function App() {
             records={state.records}
             leaveRequests={state.leaveRequests}
             kasbonRequests={state.kasbonRequests || []}
+            overtimeRequests={state.overtimeRequests || []}
             offDayOverrides={state.offDayOverrides || []}
             managerReports={state.managerReports || []}
             payrollAdjustments={state.payrollAdjustments}
             shopConfig={state.shopConfig}
             focusSection={deepLinkTarget}
+            homeResetSignal={ownerHomeResetSignal}
             onUpdateLeaveStatus={handleUpdateLeaveStatus}
             onUpdateKasbonStatus={handleUpdateKasbonStatus}
+            onUpdateOvertimeStatus={handleUpdateOvertimeStatus}
             onMarkReportRead={handleMarkReportRead}
             onManualAttendance={handleManualAttendance}
             onDeleteAttendance={handleDeleteAttendance}
@@ -1496,6 +1628,7 @@ export default function App() {
             payrollAdjustments={state.payrollAdjustments}
             kasbonRequests={state.kasbonRequests || []}
             leaveRequests={state.leaveRequests}
+            overtimeRequests={state.overtimeRequests || []}
             offDayOverrides={state.offDayOverrides || []}
             payslips={state.payslips}
             onSaveAdjustment={handleSaveAdjustment}
@@ -1537,7 +1670,12 @@ export default function App() {
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id)}
+                onClick={() => {
+                  if (isOwner && id === 'home') {
+                    setOwnerHomeResetSignal((c) => c + 1);
+                  }
+                  setActiveTab(id);
+                }}
                 aria-current={isActive ? 'page' : undefined}
                 className={`press-feedback relative flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] ${
                   isActive

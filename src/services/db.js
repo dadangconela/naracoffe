@@ -285,6 +285,26 @@ function mapManagerReportFromDb(row) {
   };
 }
 
+function mapOvertimeFromDb(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    dateKey: row.date_key,
+    requestedHours: Number(row.requested_hours ?? 1),
+    approvedHours:
+      row.approved_hours !== null && row.approved_hours !== undefined
+        ? Number(row.approved_hours)
+        : null,
+    reason: row.reason || '',
+    status: row.status || 'Menunggu',
+    submittedById: row.submitted_by_id || '',
+    submittedByName: row.submitted_by_name || '',
+    ownerNote: row.owner_note || '',
+    reviewedByName: row.reviewed_by_name || '',
+    createdAt: row.created_at,
+  };
+}
+
 function mapKasbonFromDb(row) {
   return {
     id: row.id,
@@ -359,6 +379,7 @@ function normalizeFetchedBundle(raw) {
     payslips: (raw?.payslips || []).map(mapPayslipFromDb),
     offDayOverrides: (raw?.offDayOverrides || []).map(mapOffDayOverrideFromDb),
     managerReports: (raw?.managerReports || []).map(mapManagerReportFromDb),
+    overtimeRequests: (raw?.overtimeRequests || []).map(mapOvertimeFromDb),
   };
 }
 
@@ -807,6 +828,58 @@ export async function dbMarkManagerReportRead(id) {
   });
   emitRealtimeSignal('report');
   return data ? mapManagerReportFromDb(data) : null;
+}
+
+export async function dbInsertOvertimeBatch(items) {
+  const payloadItems = (Array.isArray(items) ? items : [items]).map((it) => ({
+    id: it.id,
+    user_id: it.userId,
+    date_key: it.dateKey,
+    requested_hours: Math.max(1, Math.round(Number(it.requestedHours || 1))),
+    reason: it.reason || '',
+    created_at: it.createdAt || new Date().toISOString(),
+  }));
+  if (isLocalDbEnabled) {
+    const res = await localApi('/overtime', {
+      method: 'POST',
+      body: JSON.stringify({ items: payloadItems }),
+    });
+    return Array.isArray(res?.records) ? res.records.map(mapOvertimeFromDb) : [];
+  }
+  if (!isSupabaseConfigured || !supabase) return [];
+  const data = await supabaseRpc('nara_insert_overtime_batch', {
+    p_token: getSessionToken(),
+    p_items: payloadItems,
+  });
+  emitRealtimeSignal('overtime');
+  return Array.isArray(data) ? data.map(mapOvertimeFromDb) : [];
+}
+
+export async function dbUpdateOvertimeStatus(
+  id,
+  status,
+  { approvedHours = null, ownerNote = '' } = {}
+) {
+  if (isLocalDbEnabled) {
+    const res = await localApi(`/overtime/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, approvedHours, ownerNote }),
+    });
+    return res?.record ? mapOvertimeFromDb(res.record) : null;
+  }
+  if (!isSupabaseConfigured || !supabase) return null;
+  const data = await supabaseRpc('nara_update_overtime_status', {
+    p_token: getSessionToken(),
+    p_id: id,
+    p_status: status,
+    p_approved_hours:
+      approvedHours !== null && approvedHours !== undefined
+        ? Math.max(0, Math.round(Number(approvedHours)))
+        : null,
+    p_owner_note: ownerNote || '',
+  });
+  emitRealtimeSignal('overtime');
+  return data ? mapOvertimeFromDb(data) : null;
 }
 
 export async function dbInsertKasbon(req) {

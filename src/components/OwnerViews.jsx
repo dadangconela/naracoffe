@@ -38,10 +38,16 @@ import ManualAttendanceModal from './ManualAttendanceModal';
 import {
   IconAlert,
   IconCheck,
+  IconClock,
   IconClose,
+  IconDownload,
   IconEdit,
+  IconHistory,
+  IconLeave,
   IconPin,
+  IconRecap,
   IconSettings,
+  IconTeam,
   IconWallet,
 } from './Icons';
 
@@ -50,20 +56,24 @@ export function OwnerToday({
   records,
   leaveRequests,
   kasbonRequests = [],
+  overtimeRequests = [],
   offDayOverrides = [],
   managerReports = [],
   payrollAdjustments = {},
   shopConfig,
   focusSection = null,
+  homeResetSignal = 0,
   onUpdateLeaveStatus,
   onUpdateKasbonStatus,
+  onUpdateOvertimeStatus,
   onMarkReportRead,
   onManualAttendance,
   onDeleteAttendance,
   onNavigateTab,
 }) {
   const todayKey = getTodayKey();
-  const [viewMode, setViewMode] = useState('daily'); // 'daily' | 'recap' | 'analytics'
+  const [subPage, setSubPage] = useState('home'); // 'home' | 'attendance' | 'reports' | 'spl' | 'kasbon' | 'leaves' | 'recap'
+  const [recapSubTab, setRecapSubTab] = useState('recap'); // 'recap' | 'analytics'
   const [recapMonth, setRecapMonth] = useState(() => getMonthKey());
   const [recapEmployeeId, setRecapEmployeeId] = useState('all');
   const [recapCategory, setRecapCategory] = useState('attendance'); // 'attendance' | 'kasbon' | 'leave'
@@ -75,18 +85,27 @@ export function OwnerToday({
   const [kasbonAdjustAmount, setKasbonAdjustAmount] = useState('');
   const [kasbonOwnerNote, setKasbonOwnerNote] = useState('');
   const [kasbonAdjustError, setKasbonAdjustError] = useState('');
+  const [editingSplId, setEditingSplId] = useState(null);
+  const [splAdjustHours, setSplAdjustHours] = useState('');
+  const [splOwnerNote, setSplOwnerNote] = useState('');
+  const [splAdjustError, setSplAdjustError] = useState('');
+
+  useEffect(() => {
+    if (homeResetSignal > 0) {
+      setSubPage('home');
+    }
+  }, [homeResetSignal]);
 
   useEffect(() => {
     if (!focusSection?.section) return;
-    setViewMode('daily');
+    const sec = focusSection.section;
+    if (sec === 'attendance') setSubPage('attendance');
+    else if (sec === 'kasbon') setSubPage('kasbon');
+    else if (sec === 'leave') setSubPage('leaves');
+    else if (sec === 'spl') setSubPage('spl');
+    else if (sec === 'reports') setSubPage('reports');
+    else setSubPage('home');
     setSelectedDateKey(getTodayKey());
-    const timer = setTimeout(() => {
-      const el = document.getElementById(`owner-section-${focusSection.section}`);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    }, 150);
-    return () => clearTimeout(timer);
   }, [focusSection]);
 
   useEffect(() => {
@@ -112,8 +131,10 @@ export function OwnerToday({
   ).length;
   const pendingLeaves = leaveRequests.filter((l) => l.status === 'Menunggu');
   const pendingKasbons = kasbonRequests.filter((k) => k.status === 'Menunggu');
+  const pendingOvertimes = overtimeRequests.filter((o) => o.status === 'Menunggu');
   const unreadReports = managerReports.filter((r) => r.status !== 'Diterima Owner');
-  const totalPendingRequests = pendingKasbons.length + unreadReports.length;
+  const totalPendingRequests =
+    pendingKasbons.length + pendingOvertimes.length + unreadReports.length;
 
   // 1. Peringatan Cepat (nyata)
   const alerts = computeOwnerAlerts(
@@ -131,7 +152,12 @@ export function OwnerToday({
   const activeChartDay =
     trend7Days.find((d) => d.dateKey === selectedChartDay) ||
     trend7Days[trend7Days.length - 1];
-  const disciplineReport = computeDisciplineReport(users, records);
+  const disciplineReport = computeDisciplineReport(
+    users,
+    records,
+    getMonthKey(),
+    overtimeRequests
+  );
   const payrollBurn = computeMonthlyPayrollBurn(
     users,
     records,
@@ -139,248 +165,454 @@ export function OwnerToday({
     kasbonRequests,
     getMonthKey(),
     leaveRequests,
-    offDayOverrides
+    offDayOverrides,
+    overtimeRequests
   );
 
   const isViewingToday = selectedDateKey === todayKey;
+  const managerPendingLeaves = pendingLeaves.filter((l) => {
+    const emp = users.find((u) => u.id === l.userId);
+    return emp?.role === 'manager';
+  });
+  const totalReviewCount =
+    pendingKasbons.length +
+    pendingOvertimes.length +
+    unreadReports.length +
+    managerPendingLeaves.length;
+
+  const formatCompactRp = (val) => {
+    const n = Number(val || 0);
+    if (n >= 1000000) {
+      const jt = (n / 1000000).toFixed(1).replace(/\.0$/, '').replace('.', ',');
+      return `Rp ${jt} jt`;
+    }
+    if (n >= 1000) {
+      return `Rp ${Math.round(n / 1000)} rb`;
+    }
+    return `Rp ${n}`;
+  };
+
+  const SUB_PAGE_META = {
+    attendance: {
+      title: 'Absensi Tim',
+      subtitle: 'Pantau kehadiran harian & koreksi jam kerja',
+    },
+    reports: {
+      title: 'Laporan Manager',
+      subtitle: 'Laporan operasional bulanan dari Manager Operasional',
+    },
+    spl: {
+      title: 'SPL Lembur',
+      subtitle: 'Persetujuan & revisi jam lembur karyawan',
+    },
+    kasbon: {
+      title: 'Kasbon',
+      subtitle: 'Persetujuan & revisi nominal kasbon tim',
+    },
+    leaves: {
+      title: 'Izin & SKD',
+      subtitle: 'Izin pribadi Manager & pantau status SKD',
+    },
+    recap: {
+      title: 'Rekap & Analisis',
+      subtitle: 'Export CSV, tren 7 hari, kedisiplinan & biaya gaji',
+    },
+  };
+
+  const launcherTiles = [
+    {
+      id: 'attendance',
+      label: 'Absensi',
+      Icon: IconClock,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: 0,
+      onClick: () => setSubPage('attendance'),
+    },
+    {
+      id: 'reports',
+      label: 'Laporan',
+      Icon: IconRecap,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: unreadReports.length,
+      onClick: () => setSubPage('reports'),
+    },
+    {
+      id: 'spl',
+      label: 'SPL Lembur',
+      Icon: IconHistory,
+      tone: 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]',
+      badge: pendingOvertimes.length,
+      onClick: () => setSubPage('spl'),
+    },
+    {
+      id: 'kasbon',
+      label: 'Kasbon',
+      Icon: IconWallet,
+      tone: 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]',
+      badge: pendingKasbons.length,
+      onClick: () => setSubPage('kasbon'),
+    },
+    {
+      id: 'leaves',
+      label: 'Izin & SKD',
+      Icon: IconLeave,
+      tone: 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]',
+      badge: pendingLeaves.length,
+      onClick: () => setSubPage('leaves'),
+    },
+    {
+      id: 'recap',
+      label: 'Rekap',
+      Icon: IconDownload,
+      tone: 'bg-[var(--surface-tint)] text-[var(--ink-primary)]',
+      badge: 0,
+      onClick: () => setSubPage('recap'),
+    },
+    {
+      id: 'staff',
+      label: 'Karyawan',
+      Icon: IconTeam,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: 0,
+      onClick: () => onNavigateTab('staff'),
+    },
+    {
+      id: 'payroll',
+      label: 'Gaji & Slip',
+      Icon: IconWallet,
+      tone: 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]',
+      badge: 0,
+      onClick: () => onNavigateTab('payroll'),
+    },
+    {
+      id: 'settings',
+      label: 'Pengaturan',
+      Icon: IconSettings,
+      tone: 'bg-[var(--surface-tint)] text-[var(--ink-primary)]',
+      badge: 0,
+      onClick: () => onNavigateTab('settings'),
+    },
+  ];
+
+  const recentSpls = [...overtimeRequests].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+  const recentKasbons = [...kasbonRequests].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+  const recentLeaves = [...leaveRequests].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
 
   return (
     <div className="space-y-4">
-      {/* Branded Curved Header untuk Mode Owner */}
-      <div className="hero-header-coffee rounded-b-[28px] px-4 pt-2 pb-16 text-white">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs font-medium text-[#F5ECE4]">
-              {formatLongDateID(new Date())}
-            </p>
-            <h1 className="font-display text-2xl font-semibold tracking-tight mt-0.5">
-              Dashboard Owner
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('settings')}
-            className="press-feedback inline-flex items-center gap-1.5 rounded-xl bg-white/15 border border-white/25 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25 min-h-11 shrink-0"
-          >
-            <IconSettings className="w-3.5 h-3.5" />
-            Atur GPS
-          </button>
-        </div>
-        <p className="mt-2.5 text-xs text-[#F5ECE4]">
-          {typeof shopConfig.lat === 'number'
-            ? `GPS kedai terkunci (radius ${shopConfig.radiusMeters} m)`
-            : 'Titik GPS kedai belum dikunci. Atur di menu Pengaturan.'}
-        </p>
-      </div>
-
-      {/* Konten Utama dengan Floating Summary Bar */}
-      <div className="px-4 -mt-12 space-y-4">
-        <section className="card-elevated grid grid-cols-3 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 text-center">
-          <div className="rounded-xl bg-[var(--brand-green-soft)] p-2.5">
-            <p className="text-[11px] font-medium text-[var(--brand-green)]">
-              {isViewingToday ? 'Hadir' : 'Hadir Tgl'}
-            </p>
-            <p className="text-lg font-bold text-[var(--brand-green)] tabular-nums mt-0.5">
-              {presentCount}/{activeEmployees.length}
-            </p>
-          </div>
-          <div className="rounded-xl bg-[var(--bg-cream)] p-2.5">
-            <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
-              Sedang Shift
-            </p>
-            <p className="text-lg font-bold text-[var(--ink-primary)] tabular-nums mt-0.5">
-              {activeShiftCount}
-            </p>
-          </div>
-          <div className="rounded-xl bg-[var(--accent-coffee-soft)] p-2.5">
-            <p className="text-[11px] font-medium text-[var(--accent-coffee)]">
-              Pending
-            </p>
-            <p className="text-lg font-bold text-[var(--accent-coffee)] tabular-nums mt-0.5">
-              {totalPendingRequests}
-            </p>
-          </div>
-        </section>
-
-        {/* Laporan Masuk dari Manager Operasional */}
-        {managerReports.length > 0 && (
-          <section
-            id="owner-section-reports"
-            className="rounded-2xl border border-[var(--brand-green)]/30 bg-[var(--surface-white)] p-4 space-y-3"
-          >
-            <div className="flex items-center justify-between gap-2">
+      {subPage === 'home' ? (
+        <>
+          {/* Branded Curved Header untuk Beranda Owner */}
+          <div className="hero-header-coffee rounded-b-[28px] px-4 pt-2 pb-16 text-white">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-                  Laporan Manager Operasional
-                </h2>
-                <p className="text-[11px] text-[var(--ink-secondary)]">
-                  Acuan resmi kehadiran & SKD bulanan sebelum menerbitkan slip gaji.
+                <p className="text-xs font-medium text-[#F5ECE4]">
+                  {formatLongDateID(new Date())}
                 </p>
+                <h1 className="font-display text-2xl font-semibold tracking-tight mt-0.5">
+                  Beranda Owner
+                </h1>
               </div>
-              {unreadReports.length > 0 && (
-                <span className="rounded-lg bg-[var(--brand-green)] px-2 py-0.5 text-[11px] font-bold text-white shrink-0">
-                  {unreadReports.length} baru
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => onNavigateTab('settings')}
+                className="press-feedback inline-flex items-center gap-1.5 rounded-xl bg-white/15 border border-white/25 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25 min-h-11 shrink-0"
+              >
+                <IconSettings className="w-3.5 h-3.5" />
+                Atur GPS
+              </button>
             </div>
-            <ul className="space-y-2.5">
-              {managerReports.slice(0, 3).map((rep) => (
-                <li
-                  key={rep.id}
-                  className="rounded-xl bg-[var(--bg-cream)] p-3 space-y-2 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-bold text-[var(--ink-primary)]">
-                      {formatMonthID(rep.monthKey)} | {rep.submittedByName}
-                    </p>
-                    <span
-                      className={`rounded-lg px-2 py-0.5 text-[11px] font-bold shrink-0 ${
-                        rep.status === 'Diterima Owner'
-                          ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
-                          : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
-                      }`}
-                    >
-                      {rep.status}
-                    </span>
-                  </div>
-                  <p className="text-[var(--ink-secondary)] tabular-nums">
-                    Tim: {rep.summary?.employeeCount ?? 0} org | Hadir: {rep.summary?.totalPresent ?? 0} hr | SKD Sah: {rep.summary?.totalPaidSick ?? 0} hr | Lembur: {rep.summary?.totalOvertime ?? 0} jam
-                  </p>
-                  {rep.notes && (
-                    <p className="rounded-lg bg-[var(--surface-white)] px-2.5 py-2 text-[var(--ink-primary)]">
-                      {rep.notes}
-                    </p>
-                  )}
-                  {rep.status !== 'Diterima Owner' && onMarkReportRead && (
-                    <button
-                      type="button"
-                      onClick={() => onMarkReportRead(rep.id)}
-                      className="press-feedback w-full min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
-                    >
-                      Tandai Laporan Diterima
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+            <p className="mt-2.5 text-xs text-[#F5ECE4]">
+              {typeof shopConfig.lat === 'number'
+                ? `GPS kedai terkunci (radius ${shopConfig.radiusMeters} m)`
+                : 'Titik GPS kedai belum dikunci. Atur di menu Pengaturan.'}
+            </p>
+          </div>
 
-        {/* 1. Peringatan Cepat (muncul hanya jika ada kondisi nyata yang butuh tindakan) */}
-        {totalAlerts > 0 && (
-          <section
-            aria-label="Peringatan cepat operasional"
-            className="rounded-2xl border border-[var(--danger)]/35 bg-[var(--danger-bg)] p-4 space-y-2.5"
-          >
-            <div className="flex items-center gap-2 text-xs font-bold text-[var(--danger)]">
-              <IconAlert className="w-4 h-4 shrink-0" />
-              <span>Perlu Perhatian ({totalAlerts})</span>
-            </div>
-            <ul className="space-y-2">
-              {alerts.missedClockIn.map((item) => (
-                <li
-                  key={`miss-${item.emp.id}`}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-white)] px-3 py-2 text-xs"
-                >
-                  <span className="text-[var(--ink-primary)] font-medium">
-                    {item.message}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setManualTarget({
-                        emp: item.emp,
-                        dateKey: item.dateKey,
-                        rec: null,
-                      })
-                    }
-                    className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--accent-coffee)] px-3.5 py-2 text-xs font-bold text-white"
-                  >
-                    Catat
-                  </button>
-                </li>
-              ))}
-              {alerts.forgotClockOut.map((item) => (
-                <li
-                  key={`forgot-${item.rec.id}`}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-white)] px-3 py-2 text-xs"
-                >
-                  <span className="text-[var(--ink-primary)] font-medium">
-                    {item.message}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setManualTarget({
-                        emp: item.emp,
-                        dateKey: item.dateKey,
-                        rec: item.rec,
-                      })
-                    }
-                    className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--brand-green)] px-3.5 py-2 text-xs font-bold text-white"
-                  >
-                    Lengkapi
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {/* Switcher Mode Dashboard: Harian | Rekap | Analisis */}
-        <div
-          role="group"
-          aria-label="Tampilan Dashboard Owner"
-          className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
-        >
-          <button
-            type="button"
-            aria-pressed={viewMode === 'daily'}
-            onClick={() => setViewMode('daily')}
-            className={`press-feedback min-h-11 rounded-xl px-2 py-2 text-xs font-bold ${
-              viewMode === 'daily'
-                ? 'bg-[var(--accent-coffee)] text-white shadow-sm'
-                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-            }`}
-          >
-            Harian
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewMode === 'recap'}
-            onClick={() => setViewMode('recap')}
-            className={`press-feedback min-h-11 rounded-xl px-2 py-2 text-xs font-bold ${
-              viewMode === 'recap'
-                ? 'bg-[var(--ink-primary)] text-white shadow-sm'
-                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-            }`}
-          >
-            Rekap
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewMode === 'analytics'}
-            onClick={() => setViewMode('analytics')}
-            className={`press-feedback min-h-11 rounded-xl px-2 py-2 text-xs font-bold ${
-              viewMode === 'analytics'
-                ? 'bg-[var(--brand-green)] text-white shadow-sm'
-                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
-            }`}
-          >
-            Analisis
-          </button>
-        </div>
-
-        {viewMode === 'daily' ? (
-          <>
-            {/* Navigasi Tanggal Sebelumnya / Hari Ini */}
-            <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 flex items-center justify-between gap-2">
+          {/* Floating Summary Card + Grid 3x3 bergaya Gojek */}
+          <div className="px-4 -mt-12 space-y-4">
+            <section
+              aria-label="Ringkasan kedai hari ini"
+              className="card-elevated grid grid-cols-3 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 text-center"
+            >
+              <button
+                type="button"
+                onClick={() => setSubPage('attendance')}
+                className="press-feedback rounded-xl bg-[var(--brand-green-soft)] p-2.5 min-h-[68px]"
+              >
+                <p className="text-[11px] font-medium text-[var(--brand-green)]">
+                  Hadir
+                </p>
+                <p className="text-base font-bold text-[var(--brand-green)] tabular-nums mt-0.5">
+                  {presentCount}/{activeEmployees.length}
+                </p>
+              </button>
               <button
                 type="button"
                 onClick={() =>
-                  setSelectedDateKey((prev) => shiftDateKey(prev, -1))
+                  setSubPage(
+                    pendingOvertimes.length > 0
+                      ? 'spl'
+                      : pendingKasbons.length > 0
+                      ? 'kasbon'
+                      : unreadReports.length > 0
+                      ? 'reports'
+                      : 'leaves'
+                  )
                 }
-                aria-label="Tanggal sebelumnya"
+                className="press-feedback rounded-xl bg-[var(--accent-coffee-soft)] p-2.5 min-h-[68px]"
+              >
+                <p className="text-[11px] font-medium text-[var(--accent-coffee)]">
+                  Perlu Tinjau
+                </p>
+                <p className="text-base font-bold text-[var(--accent-coffee)] tabular-nums mt-0.5">
+                  {totalReviewCount}
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('payroll')}
+                className="press-feedback rounded-xl bg-[var(--bg-cream)] p-2.5 min-h-[68px]"
+              >
+                <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                  Est. Gaji
+                </p>
+                <p className="text-sm font-bold text-[var(--ink-primary)] tabular-nums mt-1 truncate">
+                  {formatCompactRp(payrollBurn.totalNet)}
+                </p>
+              </button>
+            </section>
+
+            {/* Grid Menu 3x3 (9 Kotak Menu) */}
+            <section
+              aria-label="Menu utama Owner"
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  Menu Utama
+                </h2>
+                <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                  Ketuk menu untuk membuka
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                {launcherTiles.map((tile) => {
+                  const TileIcon = tile.Icon;
+                  return (
+                    <button
+                      key={tile.id}
+                      type="button"
+                      onClick={tile.onClick}
+                      className="press-feedback relative flex flex-col items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-cream)]/60 px-2 py-3 min-h-[96px] text-center hover:bg-[var(--surface-tint)]/70"
+                    >
+                      {tile.badge > 0 && (
+                        <span
+                          aria-label={`${tile.badge} menunggu`}
+                          className="absolute top-2 right-2 min-w-5 h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-[var(--danger)] text-[10px] font-bold text-white tabular-nums shadow-sm"
+                        >
+                          {tile.badge > 99 ? '99+' : tile.badge}
+                        </span>
+                      )}
+                      <span
+                        className={`flex h-11 w-11 items-center justify-center rounded-2xl ${tile.tone}`}
+                      >
+                        <TileIcon className="w-5 h-5" />
+                      </span>
+                      <span className="text-xs font-bold leading-tight text-[var(--ink-primary)]">
+                        {tile.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Kartu Perlu Tindakan Cepat (hanya muncul bila ada pending atau peringatan nyata) */}
+            {(totalReviewCount > 0 || totalAlerts > 0) && (
+              <section
+                aria-label="Perlu tindakan cepat"
+                className="rounded-2xl border border-[var(--accent-coffee)]/30 bg-[var(--surface-white)] p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--ink-primary)]">
+                    <IconAlert className="w-4 h-4 text-[var(--accent-coffee)] shrink-0" />
+                    <span>Perlu Tindakan Cepat</span>
+                  </div>
+                  <span className="rounded-lg bg-[var(--accent-coffee-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent-coffee)] tabular-nums">
+                    {totalReviewCount + totalAlerts}
+                  </span>
+                </div>
+
+                <ul className="space-y-2">
+                  {unreadReports.length > 0 && (
+                    <li className="flex items-center justify-between gap-2 rounded-xl bg-[var(--brand-green-soft)]/70 px-3 py-2 text-xs">
+                      <span className="font-semibold text-[var(--ink-primary)]">
+                        {unreadReports.length} Laporan Bulanan baru dari Manager
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubPage('reports')}
+                        className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--brand-green)] px-3.5 py-2 text-xs font-bold text-white"
+                      >
+                        Buka
+                      </button>
+                    </li>
+                  )}
+                  {pendingOvertimes.length > 0 && (
+                    <li className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs">
+                      <span className="font-semibold text-[var(--ink-primary)]">
+                        {pendingOvertimes.length} Pengajuan SPL Lembur menunggu
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubPage('spl')}
+                        className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--accent-coffee)] px-3.5 py-2 text-xs font-bold text-white"
+                      >
+                        Tinjau
+                      </button>
+                    </li>
+                  )}
+                  {pendingKasbons.length > 0 && (
+                    <li className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs">
+                      <span className="font-semibold text-[var(--ink-primary)]">
+                        {pendingKasbons.length} Pengajuan Kasbon menunggu
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubPage('kasbon')}
+                        className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--accent-coffee)] px-3.5 py-2 text-xs font-bold text-white"
+                      >
+                        Tinjau
+                      </button>
+                    </li>
+                  )}
+                  {managerPendingLeaves.length > 0 && (
+                    <li className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-xs">
+                      <span className="font-semibold text-[var(--ink-primary)]">
+                        {managerPendingLeaves.length} Izin pribadi Manager menunggu
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSubPage('leaves')}
+                        className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--ink-primary)] px-3.5 py-2 text-xs font-bold text-white"
+                      >
+                        Tinjau
+                      </button>
+                    </li>
+                  )}
+                  {alerts.missedClockIn.map((item) => (
+                    <li
+                      key={`miss-${item.emp.id}`}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[var(--danger-bg)]/70 px-3 py-2 text-xs"
+                    >
+                      <span className="text-[var(--ink-primary)] font-medium">
+                        {item.message}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualTarget({
+                            emp: item.emp,
+                            dateKey: item.dateKey,
+                            rec: null,
+                          })
+                        }
+                        className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--accent-coffee)] px-3.5 py-2 text-xs font-bold text-white"
+                      >
+                        Catat
+                      </button>
+                    </li>
+                  ))}
+                  {alerts.forgotClockOut.map((item) => (
+                    <li
+                      key={`forgot-${item.rec.id}`}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[var(--danger-bg)]/70 px-3 py-2 text-xs"
+                    >
+                      <span className="text-[var(--ink-primary)] font-medium">
+                        {item.message}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualTarget({
+                            emp: item.emp,
+                            dateKey: item.dateKey,
+                            rec: item.rec,
+                          })
+                        }
+                        className="press-feedback shrink-0 min-h-11 rounded-xl bg-[var(--brand-green)] px-3.5 py-2 text-xs font-bold text-white"
+                      >
+                        Lengkapi
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </div>
+        </>
+      ) : (
+        /* HALAMAN SUB-MENU KHUSUS DENGAN TOMBOL KEMBALI KE BERANDA */
+        <div className="px-4 pt-4 space-y-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSubPage('home')}
+              aria-label="Kembali ke Beranda"
+              className="press-feedback flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] text-base font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+            >
+              &lt;
+            </button>
+            <div className="min-w-0">
+              <h1 className="font-display text-xl font-bold leading-tight text-[var(--ink-primary)] truncate">
+                {SUB_PAGE_META[subPage]?.title || 'Detail'}
+              </h1>
+              <p className="text-xs text-[var(--ink-secondary)] truncate">
+                {SUB_PAGE_META[subPage]?.subtitle || ''}
+              </p>
+            </div>
+          </div>
+
+          {/* SUB-PAGE 1: ABSENSI TIM HARIAN */}
+          {subPage === 'attendance' && (
+            <>
+              <section className="grid grid-cols-3 gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 text-center tabular-nums">
+                <div className="rounded-xl bg-[var(--brand-green-soft)] p-2">
+                  <p className="text-[11px] font-medium text-[var(--brand-green)]">Hadir</p>
+                  <p className="text-base font-bold text-[var(--brand-green)]">
+                    {presentCount}/{activeEmployees.length}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-cream)] p-2">
+                  <p className="text-[11px] font-medium text-[var(--ink-secondary)]">Sedang Shift</p>
+                  <p className="text-base font-bold text-[var(--ink-primary)]">
+                    {activeShiftCount}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[var(--accent-coffee-soft)] p-2">
+                  <p className="text-[11px] font-medium text-[var(--accent-coffee)]">Belum Absen</p>
+                  <p className="text-base font-bold text-[var(--accent-coffee)]">
+                    {Math.max(0, activeEmployees.length - presentCount)}
+                  </p>
+                </div>
+              </section>
+
+              {/* Navigasi Tanggal Sebelumnya / Hari Ini */}
+              <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedDateKey((prev) => shiftDateKey(prev, -1))
+                  }
+                  aria-label="Tanggal sebelumnya"
                 className="press-feedback flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] text-sm font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
               >
                 &lt;
@@ -625,13 +857,305 @@ export function OwnerToday({
                 </ul>
               )}
             </section>
+            </>
+          )}
 
-            {/* Persetujuan Kasbon Tertunda */}
-            {pendingKasbons.length > 0 && (
-              <section id="owner-section-kasbon" className="scroll-mt-20 space-y-2.5">
-                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-                  Pengajuan Kasbon ({pendingKasbons.length})
-                </h2>
+          {/* SUB-PAGE 2: LAPORAN MANAGER OPERASIONAL */}
+          {subPage === 'reports' && (
+            <section id="owner-section-reports" className="space-y-3">
+              {managerReports.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-6 text-center space-y-1.5">
+                  <p className="text-sm font-bold text-[var(--ink-primary)]">
+                    Belum ada laporan bulanan
+                  </p>
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Laporan bulanan yang dikirim oleh Manager Operasional akan muncul di sini.
+                  </p>
+                </div>
+              ) : (
+                <ul className="space-y-3">
+                  {managerReports.map((rep) => (
+                    <li
+                      key={rep.id}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-4 space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-bold text-[var(--ink-primary)]">
+                          {formatMonthID(rep.monthKey)} | {rep.submittedByName}
+                        </p>
+                        <span
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-bold shrink-0 ${
+                            rep.status === 'Diterima Owner'
+                              ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                              : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                          }`}
+                        >
+                          {rep.status}
+                        </span>
+                      </div>
+                      <p className="text-[var(--ink-secondary)] tabular-nums">
+                        Tim: {rep.summary?.employeeCount ?? 0} org | Hadir: {rep.summary?.totalPresent ?? 0} hr | SKD Sah: {rep.summary?.totalPaidSick ?? 0} hr | Lembur: {rep.summary?.totalOvertime ?? 0} jam
+                      </p>
+                      {rep.notes && (
+                        <p className="rounded-xl bg-[var(--bg-cream)] px-3 py-2 text-[var(--ink-primary)]">
+                          {rep.notes}
+                        </p>
+                      )}
+                      {rep.status !== 'Diterima Owner' && onMarkReportRead && (
+                        <button
+                          type="button"
+                          onClick={() => onMarkReportRead(rep.id)}
+                          className="press-feedback w-full min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                        >
+                          Tandai Laporan Diterima
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {/* SUB-PAGE 3: PERSERTUJUAN & RIWAYAT SPL LEMBUR */}
+          {subPage === 'spl' && (
+            <div className="space-y-4">
+              {pendingOvertimes.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center space-y-1">
+                  <p className="text-sm font-bold text-[var(--ink-primary)]">
+                    Tidak ada SPL lembur menunggu
+                  </p>
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Semua pengajuan SPL dari Manager Operasional sudah diproses.
+                  </p>
+                </div>
+              ) : (
+                <section id="owner-section-spl" className="scroll-mt-20 space-y-2.5">
+                  <div>
+                    <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                      Menunggu Persetujuan ({pendingOvertimes.length})
+                    </h2>
+                    <p className="text-[11px] text-[var(--ink-secondary)]">
+                      Hanya lembur dari SPL yang disetujui Owner yang masuk hitungan gaji. Anda bisa merevisi jumlah jam.
+                    </p>
+                  </div>
+                  <ul className="space-y-2.5">
+                    {pendingOvertimes.map((spl) => {
+                      const emp = users.find((u) => u.id === spl.userId);
+                      const isEditing = editingSplId === spl.id;
+                    return (
+                      <li
+                        key={spl.id}
+                        className="rounded-2xl border border-[var(--brand-green)]/35 bg-[var(--surface-white)] p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-[var(--ink-primary)]">
+                              {emp?.name || 'Karyawan'} | SPL Lembur
+                            </p>
+                            <p className="text-xs text-[var(--ink-secondary)]">
+                              {formatDateID(spl.dateKey)} | Diajukan oleh {spl.submittedByName || 'Manager'}
+                            </p>
+                            <p className="text-xs text-[var(--ink-primary)] mt-1">
+                              {spl.reason}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="block text-[10px] font-semibold text-[var(--ink-secondary)]">
+                              Diajukan
+                            </span>
+                            <span className="font-display text-base font-bold text-[var(--brand-green)] tabular-nums">
+                              {spl.requestedHours} jam
+                            </span>
+                          </div>
+                        </div>
+
+                        {isEditing ? (
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-cream)] p-3 space-y-3">
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`spl-adj-${spl.id}`}
+                                className="block text-xs font-semibold text-[var(--ink-primary)]"
+                              >
+                                Revisi Jam Lembur Disetujui (Jam Penuh)
+                              </label>
+                              <input
+                                id={`spl-adj-${spl.id}`}
+                                type="number"
+                                min="1"
+                                max="12"
+                                value={splAdjustHours}
+                                onChange={(e) => {
+                                  setSplAdjustHours(e.target.value);
+                                  setSplAdjustError('');
+                                }}
+                                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-sm tabular-nums text-[var(--ink-primary)]"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`spl-note-${spl.id}`}
+                                className="block text-xs font-semibold text-[var(--ink-primary)]"
+                              >
+                                Catatan Owner (Opsional)
+                              </label>
+                              <input
+                                id={`spl-note-${spl.id}`}
+                                type="text"
+                                value={splOwnerNote}
+                                onChange={(e) => setSplOwnerNote(e.target.value)}
+                                placeholder="Misal: Disetujui 1 jam sesuai kebutuhan closing"
+                                className="w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 text-xs text-[var(--ink-primary)]"
+                              />
+                            </div>
+                            {splAdjustError && (
+                              <p role="alert" className="text-xs font-semibold text-[var(--danger)]">
+                                {splAdjustError}
+                              </p>
+                            )}
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSplId(null);
+                                  setSplAdjustError('');
+                                }}
+                                className="press-feedback min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--surface-white)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)]"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const num = Math.round(Number(splAdjustHours || 0));
+                                  if (num < 1 || num > 12) {
+                                    setSplAdjustError('Masukkan jumlah jam antara 1 sampai 12 jam.');
+                                    return;
+                                  }
+                                  onUpdateOvertimeStatus?.(spl.id, 'Disetujui', {
+                                    approvedHours: num,
+                                    ownerNote: splOwnerNote.trim(),
+                                  });
+                                  setEditingSplId(null);
+                                  setSplOwnerNote('');
+                                  setSplAdjustError('');
+                                }}
+                                className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                              >
+                                Setujui {Number(splAdjustHours || 0) > 0 ? `${Math.round(Number(splAdjustHours))} jam` : ''}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onUpdateOvertimeStatus?.(spl.id, 'Ditolak')}
+                                className="press-feedback min-h-11 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-bg)] px-3 py-2 text-xs font-bold text-[var(--danger)]"
+                              >
+                                Tolak
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateOvertimeStatus?.(spl.id, 'Disetujui', {
+                                    approvedHours: spl.requestedHours,
+                                  })
+                                }
+                                className="press-feedback min-h-11 rounded-xl bg-[var(--brand-green)] px-3 py-2 text-xs font-bold text-white hover:bg-[var(--brand-green-dark)]"
+                              >
+                                Setujui {spl.requestedHours} Jam
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSplId(spl.id);
+                                setSplAdjustHours(String(spl.requestedHours || 1));
+                                setSplOwnerNote('');
+                                setSplAdjustError('');
+                              }}
+                              className="press-feedback w-full min-h-11 rounded-xl border border-[var(--border-control)] bg-[var(--bg-cream)] px-3 py-2 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-tint)]"
+                            >
+                              Revisi Jam & Setujui
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                  </ul>
+                </section>
+              )}
+
+              {recentSpls.length > 0 && (
+                <section className="space-y-2.5">
+                  <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                    Riwayat SPL ({recentSpls.length})
+                  </h2>
+                  <ul className="space-y-2">
+                    {recentSpls.slice(0, 15).map((spl) => {
+                      const emp = users.find((u) => u.id === spl.userId);
+                      const hrs =
+                        spl.status === 'Disetujui'
+                          ? spl.approvedHours ?? spl.requestedHours
+                          : spl.requestedHours;
+                      return (
+                        <li
+                          key={`hist-${spl.id}`}
+                          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3.5 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-bold text-[var(--ink-primary)]">
+                              {emp?.name || 'Karyawan'} | {hrs} jam
+                            </p>
+                            <span
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
+                                spl.status === 'Disetujui'
+                                  ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                                  : spl.status === 'Ditolak'
+                                  ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                                  : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                              }`}
+                            >
+                              {spl.status}
+                            </span>
+                          </div>
+                          <p className="text-[var(--ink-secondary)]">
+                            {formatDateID(spl.dateKey)} | {spl.reason}
+                          </p>
+                          {spl.ownerNote && (
+                            <p className="text-[11px] text-[var(--ink-primary)]">
+                              Catatan Owner: {spl.ownerNote}
+                            </p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* SUB-PAGE 4: PERSETUJUAN & RIWAYAT KASBON */}
+          {subPage === 'kasbon' && (
+            <div className="space-y-4">
+              {pendingKasbons.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center space-y-1">
+                  <p className="text-sm font-bold text-[var(--ink-primary)]">
+                    Tidak ada kasbon menunggu
+                  </p>
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Semua pengajuan kasbon karyawan & manager sudah diproses.
+                  </p>
+                </div>
+              ) : (
+                <section id="owner-section-kasbon" className="scroll-mt-20 space-y-2.5">
+                  <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                    Pengajuan Kasbon ({pendingKasbons.length})
+                  </h2>
                 <ul className="space-y-2.5">
                   {pendingKasbons.map((k) => {
                     const emp = users.find((u) => u.id === k.userId);
@@ -773,21 +1297,77 @@ export function OwnerToday({
                       </li>
                     );
                   })}
-                </ul>
-              </section>
-            )}
+                  </ul>
+                </section>
+              )}
 
-            {/* Persetujuan Izin Tertunda (Utamanya pengajuan pribadi Manager Operasional; izin karyawan diproses Manager) */}
-            {pendingLeaves.length > 0 && (
-              <section id="owner-section-leave" className="scroll-mt-20 space-y-2.5">
-                <div>
+              {recentKasbons.length > 0 && (
+                <section className="space-y-2.5">
                   <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-                    Pengajuan Izin & Sakit ({pendingLeaves.length})
+                    Riwayat Kasbon ({recentKasbons.length})
                   </h2>
-                  <p className="text-[11px] text-[var(--ink-secondary)]">
-                    Pengajuan pribadi Manager Operasional diproses Owner; pengajuan karyawan dikelola Manager Operasional.
+                  <ul className="space-y-2">
+                    {recentKasbons.slice(0, 15).map((k) => {
+                      const emp = users.find((u) => u.id === k.userId);
+                      const amt =
+                        k.status === 'Disetujui'
+                          ? k.approvedAmount ?? k.amount
+                          : k.amount;
+                      return (
+                        <li
+                          key={`khist-${k.id}`}
+                          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3.5 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-bold text-[var(--ink-primary)] tabular-nums">
+                              {emp?.name || 'Karyawan'} | {formatRupiah(amt)}
+                            </p>
+                            <span
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
+                                k.status === 'Disetujui'
+                                  ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                                  : k.status === 'Ditolak'
+                                  ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                                  : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                              }`}
+                            >
+                              {k.status}
+                            </span>
+                          </div>
+                          <p className="text-[var(--ink-secondary)]">
+                            Potong gaji {formatMonthID(k.monthKey)} | {k.reason}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* SUB-PAGE 5: IZIN & SKD */}
+          {subPage === 'leaves' && (
+            <div className="space-y-4">
+              {pendingLeaves.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-5 text-center space-y-1">
+                  <p className="text-sm font-bold text-[var(--ink-primary)]">
+                    Tidak ada pengajuan izin menunggu
+                  </p>
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Pengajuan izin pribadi Manager Operasional atau SKD yang belum diproses akan muncul di sini.
                   </p>
                 </div>
+              ) : (
+                <section id="owner-section-leave" className="scroll-mt-20 space-y-2.5">
+                  <div>
+                    <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                      Menunggu Persetujuan ({pendingLeaves.length})
+                    </h2>
+                    <p className="text-[11px] text-[var(--ink-secondary)]">
+                      Pengajuan pribadi Manager Operasional diproses Owner; pengajuan karyawan dikelola Manager Operasional.
+                    </p>
+                  </div>
                 <ul className="space-y-2.5">
                   {pendingLeaves.map((req) => {
                     const emp = users.find((u) => u.id === req.userId);
@@ -881,14 +1461,94 @@ export function OwnerToday({
                       </li>
                     );
                   })}
-                </ul>
-              </section>
-            )}
-          </>
-        ) : viewMode === 'recap' ? (
+                  </ul>
+                </section>
+              )}
+
+              {recentLeaves.length > 0 && (
+                <section className="space-y-2.5">
+                  <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                    Riwayat Izin & SKD ({recentLeaves.length})
+                  </h2>
+                  <ul className="space-y-2">
+                    {recentLeaves.slice(0, 15).map((req) => {
+                      const emp = users.find((u) => u.id === req.userId);
+                      return (
+                        <li
+                          key={`lhist-${req.id}`}
+                          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-3.5 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-bold text-[var(--ink-primary)]">
+                              {emp?.name || 'Karyawan'} | {req.type}
+                            </p>
+                            <span
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
+                                req.status === 'Disetujui'
+                                  ? 'bg-[var(--brand-green-soft)] text-[var(--brand-green)]'
+                                  : req.status === 'Ditolak'
+                                  ? 'bg-[var(--danger-bg)] text-[var(--danger)]'
+                                  : 'bg-[var(--accent-coffee-soft)] text-[var(--accent-coffee)]'
+                              }`}
+                            >
+                              {req.status}
+                            </span>
+                          </div>
+                          <p className="text-[var(--ink-secondary)]">
+                            {formatDateID(req.dateKey)} | {req.reason}
+                          </p>
+                          {req.type === 'Sakit' && req.skdStatus === 'verified' && (
+                            <span className="inline-block rounded-lg bg-[var(--brand-green-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-green)]">
+                              SKD Sah (Dibayar, Tanpa Transport)
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* SUB-PAGE 6: REKAP & ANALISIS */}
+          {subPage === 'recap' && (
+            <div className="space-y-4">
+              <div
+                role="group"
+                aria-label="Pilih Rekap atau Analisis"
+                className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-white)] p-1.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={recapSubTab === 'recap'}
+                  onClick={() => setRecapSubTab('recap')}
+                  className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+                    recapSubTab === 'recap'
+                      ? 'bg-[var(--ink-primary)] text-white shadow-sm'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+                  }`}
+                >
+                  Rekap Bulanan
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={recapSubTab === 'analytics'}
+                  onClick={() => setRecapSubTab('analytics')}
+                  className={`press-feedback min-h-11 rounded-xl px-3 py-2 text-xs font-bold ${
+                    recapSubTab === 'analytics'
+                      ? 'bg-[var(--brand-green)] text-white shadow-sm'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-cream)]'
+                  }`}
+                >
+                  Analisis & Biaya
+                </button>
+              </div>
+
+              {recapSubTab === 'recap' ? (
           /* MODE REKAP: Kehadiran, Kasbon, dan Izin/Sakit/Shift */
           (() => {
-            const allEmployees = users.filter((u) => u.role === 'employee');
+            const allEmployees = users.filter((u) => isOperationalStaff(u));
             const matchesEmp = (uid) =>
               recapEmployeeId === 'all' || uid === recapEmployeeId;
 
@@ -1546,7 +2206,10 @@ export function OwnerToday({
             </section>
           </div>
         )}
-      </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Modal Perbesar Foto Selfie Absensi */}
       {photoPreview && (

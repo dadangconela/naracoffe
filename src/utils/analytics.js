@@ -3,7 +3,7 @@ import {
   getTodayKey,
 } from './storage';
 import {
-  calculateOvertimeFullHours,
+  calculateApprovedSplHours,
   computeMonthlyPayroll,
   getMonthKey,
   isDateOffForEmployee,
@@ -119,7 +119,12 @@ export function computeLast7DaysTrend(users, records, now = new Date()) {
 /**
  * Hitung rapor kedisiplinan bulan berjalan per karyawan aktif.
  */
-export function computeDisciplineReport(users, records, monthKey = getMonthKey()) {
+export function computeDisciplineReport(
+  users,
+  records,
+  monthKey = getMonthKey(),
+  overtimeRequests = []
+) {
   const activeEmployees = users.filter(
     (u) => isOperationalStaff(u) && u.isActive !== false
   );
@@ -141,9 +146,10 @@ export function computeDisciplineReport(users, records, monthKey = getMonthKey()
       const dur = calculateDurationMinutes(r.clockInAt, r.clockOutAt);
       return sum + (dur || 0);
     }, 0);
-    const overtimeHours = monthRecs.reduce(
-      (sum, r) => sum + calculateOvertimeFullHours(r, emp),
-      0
+    const overtimeHours = calculateApprovedSplHours(
+      emp.id,
+      monthKey,
+      overtimeRequests
     );
 
     return {
@@ -169,7 +175,8 @@ export function computeMonthlyPayrollBurn(
   kasbonRequests = [],
   monthKey = getMonthKey(),
   leaveRequests = [],
-  offDayOverrides = []
+  offDayOverrides = [],
+  overtimeRequests = []
 ) {
   const employees = users.filter((u) => isOperationalStaff(u));
   let totalBase = 0;
@@ -189,7 +196,8 @@ export function computeMonthlyPayrollBurn(
       adj,
       kasbonRequests,
       leaveRequests,
-      offDayOverrides
+      offDayOverrides,
+      overtimeRequests
     );
     totalBase += calc.baseSalary;
     totalTransport += calc.transportTotal;
